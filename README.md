@@ -12,7 +12,7 @@ The `sdds` Python module provides a high-level interface for creating, manipulat
 
 ## Requirements
 
-- Use standard CPython with the GIL enabled. The Windows x64 package supports 3.8 through 3.14. Linux and macOS packages are built separately for each Python minor version.
+- Use standard CPython with the GIL enabled. The Windows x64 package supports 3.8 through 3.14. Linux and macOS packages are built separately for each CPython minor version starting at 3.8.
 - Version 6.0.0 requires the SDDS 6 native library. Rebuild the extension and library together when upgrading from 5.x. The Windows package includes the SDDS DLLs and the OpenMP runtime.
 
 ## Installation
@@ -67,6 +67,11 @@ functions accept the mapping string as a final argument. The corresponding
 `Get*Definition` lists have one extra item at the end for enums only.
 Unknown labels, unmapped codes and duplicate labels or codes are errors. Enum
 fields do not accept format strings or nonzero field lengths.
+
+A layout with no pages loads with `pageCount() == 0`. Use binary mode for
+multiple pages containing only fixed parameters, since ASCII cannot distinguish
+these pages. Fixed integer values must fit their declared type. For
+`SDDS_CHARACTER`, use one character with a code point from 0 through 255.
 
 The writer chooses SDDS6 when the layout contains an enum. For older readers,
 convert enums explicitly with `sddscast` or use primitive fields. Files without
@@ -382,16 +387,57 @@ Run `make sdds` to build the native libraries and extensions. On Linux and
 macOS, select the interpreter explicitly, for example with
 `make PYTHON=/path/to/python3.12 sdds`. Repeat for each desired Python version.
 
-Run `python PyPI/build.py` to create a platform wheel under `PyPI/src/dist`
-or `python Anaconda/build.py` to stage the Conda recipe. Use the interpreter
-selected for the native build on Unix. The separate `PYPI_PYTHON` environment
-variable selects the interpreter running the `build` and `wheel` tools.
-For Conda, run `conda-build src --package-format=.conda` from `Anaconda`.
+### PyPI wheels
 
-Install the wheel in a test environment and run
-`python -m unittest discover -s tests -v` from the repository root.
-The tests use the sibling toolkit's SDDS6 fixtures when available.
-Set `SDDS_ROOT` to use another toolkit checkout.
+Run `python PyPI/build.py` with the interpreter selected for the native build
+on Unix. The separate `PYPI_PYTHON` environment variable can point to a
+newer interpreter with the packaging tools installed. Use a recent Python
+environment with `build` and `wheel`. For `--no-isolation`, also install
+`setuptools>=77`.
+
+- Linux requires `patchelf` on PATH and `auditwheel>=6.8.2` in the packaging
+  environment. The build bundles runtime dependencies and determines the
+  manylinux tag from the binaries. To support an older glibc, rebuild the
+  toolkit and extension on a compatible system.
+- macOS requires the Xcode command-line tools and `delocate>=0.13` in the
+  packaging environment to bundle libraries and check the architecture.
+- Windows uses one wheel containing all seven CPython extensions. Build with
+  a Visual Studio x64 developer prompt so the OpenMP runtime is available.
+
+### Conda packages
+
+Use `python Anaconda/build.py` to stage the recipe. On Linux, provide
+`readelf` (binutils) and `patchelf` on PATH. Build against the GSL version
+available in the Conda host so that the required library names match.
+For example, in a Linux Conda environment containing Python and GSL, run
+
+```bash
+make sdds PYTHON="$CONDA_PREFIX/bin/python" \
+    GSL_LIB="$CONDA_PREFIX/lib/libgsl.so" \
+    GSLCBLAS_LIB="$CONDA_PREFIX/lib/libgslcblas.so"
+python Anaconda/build.py
+(cd Anaconda && conda-build src --package-format=.conda)
+```
+
+### Release checks
+
+Use a clean checkout on each release VM. Test the newly built wheel under
+`PyPI/src/dist` in a fresh environment for each supported Python version.
+Run the following from the checkout root with `WHEEL` set to that file.
+Run the first two checks in the packaging environment.
+
+```bash
+python -m twine check --strict "$WHEEL"
+python -m auditwheel show "$WHEEL"  # Linux only
+# In the clean test environment for the target Python
+python -m pip install --no-index "$WHEEL"
+python -m unittest discover -s tests -v
+```
+
+Run the same tests with the built Conda package installed in a separate
+environment. Check that the SDDS6 fixture test ran without skipping. The
+tests use the sibling toolkit's fixtures by default. Set `SDDS_ROOT` to
+use another toolkit checkout.
 
 ## Documentation
 

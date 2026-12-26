@@ -15,6 +15,8 @@ ifeq ($(OS),Windows)
   endif
   PYTHON_SHARED_LIBRARY = sddsdata$(PY)
 else
+  # A virtual environment usually keeps the headers in its base installation.
+  PYTHON_INCLUDE_DIRS = $(addprefix -I,$(sort $(shell $(PYTHON) -c 'import sysconfig as s; print(s.get_path("include"), s.get_path("platinclude"))')))
   PYTHON_SHARED_LIBRARY = sddsdata-$(PYTHON_VERSION)
 endif
 
@@ -23,7 +25,7 @@ LIBRARY_SRC = sddsdatamodule.c
 CFLAGS += $(PYTHON_INCLUDE_DIRS) -I$(SDDS_REPO)/include
 
 ifeq ($(OS), Linux)
-  LDFLAGS := -L$(SDDS_REPO)/lib/$(OS)-$(ARCH) $(LDFLAGS)
+  LDFLAGS := -L$(SDDS_REPO)/lib/$(OS)-$(ARCH) $(LDFLAGS) -Wl,--as-needed
   LIBRARY_SYS_LIBS := $(LZMA_LIB) $(GSL_LIB) $(GSLCBLAS_LIB) $(Z_LIB) $(PROD_SYS_LIBS)
   LIBRARY_LIBS_SDDS = -lSDDS1 -lrpnlib -lmdbmth -lmdblib
 endif

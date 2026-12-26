@@ -6,6 +6,9 @@
  * scientific data in the Self-Describing Data Sets (SDDS) format.
  */
 #include <Python.h>
+#include <errno.h>
+#include <float.h>
+#include <math.h>
 #include "SDDS.h"
 
 #if SDDS_VERSION < 6
@@ -38,6 +41,24 @@ static int parse_dataset_index(PyObject *value, void *result)
     return 0;
   }
   *(long *)result = index;
+  return 1;
+}
+
+/* Initializers zero the target structure, so reusing an open index would
+ * abandon its current stream and buffered writes. SDDS_Terminate clears
+ * these fields both on normal close and after failed initialization. */
+static int parse_unused_dataset_index(PyObject *value, void *result)
+{
+  long index;
+  SDDS_DATASET *dataset;
+  if (!parse_dataset_index(value, result))
+    return 0;
+  index = *(long *)result;
+  dataset = &dataset_f[index];
+  if (dataset->mode || dataset->layout.fp || dataset->layout.filename) {
+    PyErr_Format(PyExc_RuntimeError, "SDDS dataset %ld is already open. Call Terminate first.", index);
+    return 0;
+  }
   return 1;
 }
 
@@ -146,7 +167,7 @@ static PyObject* sddsdata_InitializeInput( PyObject* self, PyObject* args )
 {
   long fileIndex;
   char *filename;
-  if (!PyArg_ParseTuple(args, "O&s", parse_dataset_index, &fileIndex, &filename)) {
+  if (!PyArg_ParseTuple(args, "O&s", parse_unused_dataset_index, &fileIndex, &filename)) {
     return NULL;
   }
   if (!SDDS_InitializeInput(&dataset_f[fileIndex], filename))
@@ -170,7 +191,7 @@ static PyObject* sddsdata_InitializeAppend( PyObject* self, PyObject* args )
 {
   long fileIndex;
   char *filename;
-  if (!PyArg_ParseTuple(args, "O&s", parse_dataset_index, &fileIndex, &filename)) {
+  if (!PyArg_ParseTuple(args, "O&s", parse_unused_dataset_index, &fileIndex, &filename)) {
     return 0;
   }
   if (!SDDS_InitializeAppend(&dataset_f[fileIndex], filename))
@@ -198,7 +219,7 @@ static PyObject* sddsdata_InitializeAppendToPage( PyObject* self, PyObject* args
   long long updateInterval;
   long result;
   int64_t rowsPresent;
-  if (!PyArg_ParseTuple(args, "O&sL", parse_dataset_index, &fileIndex, &filename, &updateInterval)) {
+  if (!PyArg_ParseTuple(args, "O&sL", parse_unused_dataset_index, &fileIndex, &filename, &updateInterval)) {
     return 0;
   }
   result = SDDS_InitializeAppendToPage(&dataset_f[fileIndex], filename, updateInterval, &rowsPresent);
@@ -226,12 +247,11 @@ static PyObject* sddsdata_InitializeAppendToPage( PyObject* self, PyObject* args
 static PyObject* sddsdata_InitializeOutput( PyObject* self, PyObject* args )
 {
   long fileIndex;
-  long data_mode;
-  long lines_per_row;
+  int data_mode, lines_per_row;
   char *description;
   char *contents;
   char *filename;
-  if (!PyArg_ParseTuple(args, "O&llsss", parse_dataset_index, &fileIndex, &data_mode, &lines_per_row, &description, &contents, &filename)) {
+  if (!PyArg_ParseTuple(args, "O&iisss", parse_unused_dataset_index, &fileIndex, &data_mode, &lines_per_row, &description, &contents, &filename)) {
     return 0;
   }
   /* Check before opening the destination, as opening it truncates it. */
@@ -387,6 +407,8 @@ static PyObject* sddsdata_SetTerminateMode( PyObject* self, PyObject* args )
   Py_RETURN_NONE;
 }
 
+static int check_fixed_number(int32_t type, const char *text);
+
 /**
  * @brief Defines a parameter in an SDDS dataset.
  * 
@@ -408,12 +430,14 @@ static PyObject* sddsdata_SetTerminateMode( PyObject* self, PyObject* args )
  */
 static PyObject* sddsdata_DefineParameter( PyObject* self, PyObject* args )
 {
-  long fileIndex, type;
+  long fileIndex;
+  int type;
   char *name, *symbol, *units, *description, *format_string;
   const char *enum_values = NULL, *fixed = NULL;
+  char escaped[5];
   PyObject *fixed_value, *converted = NULL;
   int32_t result;
-  if (!PyArg_ParseTuple(args, "O&ssssslO|z", parse_dataset_index, &fileIndex, &name, &symbol, &units, &description, &format_string, &type, &fixed_value, &enum_values))
+  if (!PyArg_ParseTuple(args, "O&sssssiO|z", parse_dataset_index, &fileIndex, &name, &symbol, &units, &description, &format_string, &type, &fixed_value, &enum_values))
     return NULL;
   if (!check_enum_values(type, enum_values))
     return NULL;
@@ -424,10 +448,25 @@ static PyObject* sddsdata_DefineParameter( PyObject* self, PyObject* args )
 
   /* Header values are text. Preserve the full integer range instead of
    * formatting all integers as SDDS_LONG, which truncates 64-bit values. */
-  if (fixed_value != Py_None) {
+  if (type == SDDS_CHARACTER && PyUnicode_Check(fixed_value) && PyUnicode_GetLength(fixed_value) == 1) {
+    /* Fixed characters are read from a single token, even in binary files.
+     * Escape bytes that are not plain ASCII tokens before writing the header. */
+    Py_UCS4 c = PyUnicode_ReadChar(fixed_value, 0);
+    if (c > 255)
+      return PyErr_Format(PyExc_ValueError, "SDDS character requires a single byte-sized character");
+    if (c <= 32 || c >= 127 || c == '"' || c == '\\') {
+      snprintf(escaped, sizeof(escaped), "\\%03o", (unsigned int)c);
+      fixed = escaped;
+    } else {
+      fixed = python_text(fixed_value);
+      if (!fixed)
+        return NULL;
+    }
+  } else if (fixed_value != Py_None) {
     if (!PyUnicode_Check(fixed_value)) {
       if (PyIndex_Check(fixed_value)) {
-        PyObject *integer = PyNumber_Index(fixed_value);
+        /* Normalize bool and IntEnum before formatting on Python 3.8/3.9. */
+        PyObject *integer = PyNumber_Long(fixed_value);
         if (!integer)
           return NULL;
         converted = PyObject_Str(integer);
@@ -448,6 +487,13 @@ static PyObject* sddsdata_DefineParameter( PyObject* self, PyObject* args )
     }
     if (!*fixed)
       fixed = NULL;
+    else if (type == SDDS_CHARACTER && fixed[0] != '\\') {
+      Py_XDECREF(converted);
+      return PyErr_Format(PyExc_ValueError, "Expected one SDDS character or escape sequence");
+    } else if (SDDS_NUMERIC_TYPE(type) && !check_fixed_number(type, fixed)) {
+      Py_XDECREF(converted);
+      return NULL;
+    }
   }
   if (type == SDDS_ENUM)
     result = SDDS_DefineEnumParameter(&dataset_f[fileIndex], name, symbol, units, description, format_string, enum_values, (char *)fixed);
@@ -486,12 +532,12 @@ static PyObject* sddsdata_DefineArray( PyObject* self, PyObject* args )
   char *units;
   char *description;
   char *format_string;
-  long type;
-  long field_length;
-  long dimensions;
+  int type;
+  int field_length;
+  int dimensions;
   char *group_name;
   const char *enum_values = NULL;
-  if (!PyArg_ParseTuple(args, "O&sssssslll|z", parse_dataset_index, &fileIndex, &name, &symbol, &units, &description, &format_string, &group_name, &type, &field_length, &dimensions, &enum_values))
+  if (!PyArg_ParseTuple(args, "O&ssssssiii|z", parse_dataset_index, &fileIndex, &name, &symbol, &units, &description, &format_string, &group_name, &type, &field_length, &dimensions, &enum_values))
     return NULL;
   if (!check_enum_values(type, enum_values))
     return NULL;
@@ -542,10 +588,10 @@ static PyObject* sddsdata_DefineColumn( PyObject* self, PyObject* args )
   char *units;
   char *description;
   char *format_string;
-  long type;
-  long field_length;
+  int type;
+  int field_length;
   const char *enum_values = NULL;
-  if (!PyArg_ParseTuple(args, "O&sssssll|z", parse_dataset_index, &fileIndex, &name, &symbol, &units, &description, &format_string, &type, &field_length, &enum_values))
+  if (!PyArg_ParseTuple(args, "O&sssssii|z", parse_dataset_index, &fileIndex, &name, &symbol, &units, &description, &format_string, &type, &field_length, &enum_values))
     return NULL;
   if (!check_enum_values(type, enum_values))
     return NULL;
@@ -615,9 +661,9 @@ static PyObject* sddsdata_DefineSimpleColumn( PyObject* self, PyObject* args )
   long fileIndex;
   char *name;
   char *units;
-  long type;
+  int type;
   const char *enum_values = NULL;
-  if (!PyArg_ParseTuple(args, "O&ssl|z", parse_dataset_index, &fileIndex, &name, &units, &type, &enum_values))
+  if (!PyArg_ParseTuple(args, "O&ssi|z", parse_dataset_index, &fileIndex, &name, &units, &type, &enum_values))
     return NULL;
   if (!check_enum_values(type, enum_values))
     return NULL;
@@ -648,10 +694,10 @@ static PyObject* sddsdata_DefineSimpleArray( PyObject* self, PyObject* args )
   long fileIndex;
   char *name;
   char *units;
-  long type;
-  long dimensions;
+  int type;
+  int dimensions;
   const char *enum_values = NULL;
-  if (!PyArg_ParseTuple(args, "O&ssll|z", parse_dataset_index, &fileIndex, &name, &units, &type, &dimensions, &enum_values))
+  if (!PyArg_ParseTuple(args, "O&ssii|z", parse_dataset_index, &fileIndex, &name, &units, &type, &dimensions, &enum_values))
     return NULL;
   if (!check_enum_values(type, enum_values))
     return NULL;
@@ -681,9 +727,9 @@ static PyObject* sddsdata_DefineSimpleParameter( PyObject* self, PyObject* args 
   long fileIndex;
   char *name;
   char *units;
-  long type;
+  int type;
   const char *enum_values = NULL;
-  if (!PyArg_ParseTuple(args, "O&ssl|z", parse_dataset_index, &fileIndex, &name, &units, &type, &enum_values))
+  if (!PyArg_ParseTuple(args, "O&ssi|z", parse_dataset_index, &fileIndex, &name, &units, &type, &enum_values))
     return NULL;
   if (!check_enum_values(type, enum_values))
     return NULL;
@@ -814,13 +860,15 @@ static PyObject* sddsdata_InitializeCopy( PyObject* self, PyObject* args )
   long fileIndexSource;
   char *filename;
   char *filemode;
-  if (!PyArg_ParseTuple(args, "O&O&ss", parse_dataset_index, &fileIndexTarget, parse_dataset_index, &fileIndexSource, &filename, &filemode)) {
+  if (!PyArg_ParseTuple(args, "O&O&ss", parse_unused_dataset_index, &fileIndexTarget, parse_dataset_index, &fileIndexSource, &filename, &filemode)) {
     return 0;
   }
   if (filename)
     if (strlen(filename) == 0) 
       filename = NULL;
-  return PyLong_FromLong(SDDS_InitializeCopy(&dataset_f[fileIndexTarget], &dataset_f[fileIndexSource], filename, filemode));
+  if (!SDDS_InitializeCopy(&dataset_f[fileIndexTarget], &dataset_f[fileIndexSource], filename, filemode))
+    return failed_initialization(&dataset_f[fileIndexTarget]);
+  return PyLong_FromLong(1);
 }
 
 /**
@@ -1188,10 +1236,13 @@ static PyObject* sddsdata_InitHeaderlessInput( PyObject* self, PyObject* args )
 {
   long fileIndex;
   char *filename;
-  if (!PyArg_ParseTuple(args, "O&s", parse_dataset_index, &fileIndex, &filename)) {
+  if (!PyArg_ParseTuple(args, "O&s", parse_unused_dataset_index, &fileIndex, &filename)) {
     return 0;
   }
-  return PyLong_FromLong(SDDS_InitializeHeaderlessInput(&dataset_f[fileIndex], filename));
+  if (!SDDS_InitializeHeaderlessInput(&dataset_f[fileIndex], filename) ||
+      !SDDS_SaveLayout(&dataset_f[fileIndex]))
+    return failed_initialization(&dataset_f[fileIndex]);
+  return PyLong_FromLong(1);
 }
 
 /**
@@ -2590,9 +2641,17 @@ static int convert_value(PyObject *value, int32_t type, const SDDS_ENUM_DEFINITI
       *(uint32_t *)out = (uint32_t)unsigned_value;
     }
     return 1;
-  case SDDS_FLOAT:
-    *(float *)out = (float)PyFloat_AsDouble(value);
-    return !PyErr_Occurred();
+  case SDDS_FLOAT: {
+    double number = PyFloat_AsDouble(value);
+    if (PyErr_Occurred())
+      return 0;
+    if (Py_IS_FINITE(number) && fabs(number) > FLT_MAX) {
+      PyErr_SetString(PyExc_OverflowError, "Number out of range for SDDS_FLOAT");
+      return 0;
+    }
+    *(float *)out = (float)number;
+    return 1;
+  }
   case SDDS_DOUBLE:
     *(double *)out = PyFloat_AsDouble(value);
     return !PyErr_Occurred();
@@ -2621,6 +2680,47 @@ static int convert_value(PyObject *value, int32_t type, const SDDS_ENUM_DEFINITI
 overflow:
   PyErr_Format(PyExc_OverflowError, "Integer %R is out of range for SDDS type %d", value, type);
   return 0;
+}
+
+/* The toolkit scans fixed header values using scanf. Validate the whole
+ * token and its range before scanf can truncate, wrap or saturate it. */
+static int check_fixed_number(int32_t type, const char *text)
+{
+  if (SDDS_INTEGER_TYPE(type)) {
+    SDDS_SCALAR scalar;
+    PyObject *integer;
+    int valid;
+    /* Python accepts digit separators, but the SDDS reader stops at '_'. */
+    if (strchr(text, '_')) {
+      PyErr_SetString(PyExc_ValueError, "Invalid fixed SDDS integer");
+      return 0;
+    }
+    integer = PyLong_FromString(text, NULL, 10);
+    if (!integer)
+      return 0;
+    valid = convert_value(integer, type, NULL, &scalar);
+    Py_DECREF(integer);
+    return valid;
+  } else {
+    char *end;
+    long double number;
+    errno = 0;
+    if (type == SDDS_FLOAT)
+      number = strtof(text, &end);
+    else if (type == SDDS_DOUBLE)
+      number = strtod(text, &end);
+    else
+      number = strtold(text, &end);
+    if (errno == ERANGE && (!isfinite(number) || number == 0)) {
+      PyErr_SetString(PyExc_OverflowError, "Fixed SDDS floating-point value out of range");
+      return 0;
+    }
+    if (end == text || end[strspn(end, " \t\r\n\f\v")]) {
+      PyErr_SetString(PyExc_ValueError, "Invalid fixed SDDS floating-point value");
+      return 0;
+    }
+    return 1;
+  }
 }
 
 static void *convert_values(PyObject *values, int32_t type, const SDDS_ENUM_DEFINITION *mapping)

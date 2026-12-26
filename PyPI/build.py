@@ -16,7 +16,7 @@ from packaging_common import VERSION, bundle_linux_gsl, python_minors, python_re
 
 def build_python():
     if "PYPI_PYTHON" in os.environ:
-        return Path(os.environ["PYPI_PYTHON"])
+        return Path(shutil.which(os.environ["PYPI_PYTHON"]) or os.environ["PYPI_PYTHON"]).absolute()
     miniconda = Path.home() / "miniconda3"
     if sys.platform == "win32":
         preferred = miniconda / "python.exe"
@@ -41,6 +41,21 @@ def stage_linux_gsl(package, python):
     return bundle_linux_gsl(package, search_dirs)
 
 
+def repair_wheel(python, wheel):
+    """Bundle non-system dependencies and derive the platform from the binaries."""
+    if sys.platform.startswith("linux"):
+        command = [python, "-m", "auditwheel", "repair", "--plat", "auto"]
+    elif sys.platform == "darwin":
+        command = [python, "-m", "delocate.cmd.delocate_wheel", "--require-archs", platform.machine()]
+    else:
+        return wheel
+    repaired = wheel.parent / "repaired"
+    repaired.mkdir()
+    subprocess.run([*command, "-w", repaired, wheel], check=True)
+    result, = repaired.glob("*.whl")
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-isolation", action="store_true",
@@ -54,10 +69,11 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
         files = stage_package(stage)
+        shutil.copy2(src / "setup.py", stage)
         shutil.copy2(src / "sdds/__init__.py", stage / "sdds")
         if sys.platform.startswith("linux"):
             files.extend(stage_linux_gsl(stage / "sdds", python))
-            tag = "manylinux_2_17_x86_64"
+            tag = "linux_x86_64"
         elif sys.platform == "darwin":
             tag = f"macosx_11_0_{platform.machine()}"
         else:
@@ -78,6 +94,7 @@ def main():
         subprocess.run([python, "-m", "wheel", "tags", "--remove", "--python-tag", tags,
                         "--abi-tag", abi, "--platform-tag", tag, wheel], check=True)
         wheel, = (stage / "dist").glob("*.whl")
+        wheel = repair_wheel(python, wheel)
         dist = src / "dist"
         dist.mkdir(exist_ok=True)
         output = shutil.copy2(wheel, dist)

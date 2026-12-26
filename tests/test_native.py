@@ -1,0 +1,110 @@
+"""Round-trip tests for the native sddsdata conversion routines."""
+
+from enum import IntEnum
+from pathlib import Path
+import tempfile
+import unittest
+
+import sdds
+from sdds import sddsdata
+
+
+class TestNativeValues(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.filename = str(Path(folder.name) / "test.sdds")
+        self.index = 980
+
+    def start_output(self):
+        self.assertEqual(sddsdata.InitializeOutput(self.index, sdds.SDDS_BINARY, 1, "", "", self.filename), 1)
+        self.addCleanup(sddsdata.Terminate, self.index)
+
+    def test_active_index_cannot_be_reinitialized(self):
+        other = Path(self.filename).with_name("other.sdds")
+        other.write_bytes(b"original")
+        self.start_output()
+        for initializer, args in [
+            (sddsdata.InitializeInput, (str(other),)),
+            (sddsdata.InitializeOutput, (sdds.SDDS_BINARY, 1, "", "", str(other))),
+            (sddsdata.InitializeAppend, (str(other),)),
+            (sddsdata.InitializeAppendToPage, (str(other), 1)),
+            (sddsdata.InitializeCopy, (self.index, str(other), "w")),
+            (sddsdata.InitHeaderlessInput, (str(other),)),
+        ]:
+            with self.subTest(initializer=initializer), self.assertRaisesRegex(RuntimeError, "already open"):
+                initializer(self.index, *args)
+        self.assertEqual(other.read_bytes(), b"original")
+        self.assertEqual(sddsdata.DefineSimpleColumn(self.index, "a", "", sdds.SDDS_LONG), 1)
+        self.assertEqual(sddsdata.WriteLayout(self.index), 1)
+        self.assertEqual(sddsdata.StartPage(self.index, 1), 1)
+        self.assertEqual(sddsdata.SetColumn(self.index, 0, [42]), 1)
+        self.assertEqual(sddsdata.WritePage(self.index), 1)
+        self.assertEqual(sddsdata.Terminate(self.index), 1)
+        self.assertEqual(sddsdata.InitializeInput(self.index, str(other)), 0)
+        sddsdata.ClearErrors()
+        self.assertEqual(sddsdata.InitializeInput(self.index, self.filename), 1)
+        self.assertEqual(sddsdata.ReadPage(self.index), 1)
+        self.assertEqual(sddsdata.GetColumn(self.index, 0), [42])
+
+    def test_layout_arguments_cannot_wrap_to_32_bits(self):
+        path = Path(self.filename)
+        path.write_bytes(b"original")
+        with self.assertRaises(OverflowError):
+            sddsdata.InitializeOutput(self.index, sdds.SDDS_ASCII, 2**32, "", "", self.filename)
+        self.assertEqual(path.read_bytes(), b"original")
+        self.start_output()
+        with self.assertRaises(OverflowError):
+            sddsdata.DefineSimpleArray(self.index, "a", "", sdds.SDDS_LONG, 2**32 + 1)
+        with self.assertRaises(OverflowError):
+            sddsdata.DefineSimpleColumn(self.index, "col", "", 2**32 + sdds.SDDS_LONG)
+
+    def test_invalid_fixed_numbers_are_rejected_at_definition(self):
+        self.start_output()
+        invalid = [
+            (sdds.SDDS_SHORT, 32768), (sdds.SDDS_USHORT, "-1"),
+            (sdds.SDDS_LONG, "-2147483649"), (sdds.SDDS_ULONG, 2**32),
+            (sdds.SDDS_LONG64, 2**63), (sdds.SDDS_ULONG64, str(2**64)),
+            (sdds.SDDS_LONG, 1.5), (sdds.SDDS_SHORT, "1_2"),
+            (sdds.SDDS_FLOAT, "1e80"), (sdds.SDDS_DOUBLE, "12.5ms"),
+        ]
+        for kind, value in invalid:
+            with self.subTest(value=value), self.assertRaises((ValueError, OverflowError)):
+                sddsdata.DefineParameter(self.index, "fixed", "", "", "", "", kind, value)
+        self.assertEqual(sddsdata.ParameterCount(self.index), 0)
+
+    def test_fixed_numbers_and_characters(self):
+        class Codes(IntEnum):
+            active = 1
+
+        values = [
+            (sdds.SDDS_LONG, Codes.active),
+            (sdds.SDDS_SHORT, -(2**15)), (sdds.SDDS_USHORT, 2**16 - 1),
+            (sdds.SDDS_LONG, -(2**31)), (sdds.SDDS_ULONG, 2**32 - 1),
+            (sdds.SDDS_LONG64, -(2**63)), (sdds.SDDS_ULONG64, 2**64 - 1),
+            (sdds.SDDS_DOUBLE, -1.25), (sdds.SDDS_FLOAT, 0.0),
+            (sdds.SDDS_CHARACTER, "é"), (sdds.SDDS_CHARACTER, " "),
+            (sdds.SDDS_CHARACTER, '"'), (sdds.SDDS_CHARACTER, "\n"),
+        ]
+        data = sdds.SDDS()
+        for i, (kind, value) in enumerate(values):
+            data.defineParameter(f"v{i}", type=kind, fixedValue=value)
+        data.defineSimpleColumn("rows", sdds.SDDS_LONG)
+        data.setColumnValueList("rows", [1])
+        for mode in (sdds.SDDS_BINARY, sdds.SDDS_ASCII):
+            data.mode = mode
+            data.save(self.filename)
+            for _ in range(2):
+                loaded = sdds.load(self.filename)
+                for i, (_, value) in enumerate(values):
+                    self.assertEqual(loaded.getParameterValue(f"v{i}"), value)
+                loaded.save(self.filename)
+
+    def test_float_overflow_is_not_written_as_infinity(self):
+        self.start_output()
+        self.assertEqual(sddsdata.DefineSimpleColumn(self.index, "f", "", sdds.SDDS_FLOAT), 1)
+        self.assertEqual(sddsdata.WriteLayout(self.index), 1)
+        self.assertEqual(sddsdata.StartPage(self.index, 1), 1)
+        with self.assertRaises(OverflowError):
+            sddsdata.SetColumn(self.index, "f", [1e80])
+        self.assertEqual(sddsdata.SetColumn(self.index, "f", [float("inf")]), 1)

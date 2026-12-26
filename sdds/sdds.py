@@ -16,6 +16,7 @@ import re
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import chain
 from math import prod
 from operator import index
 from pathlib import Path
@@ -76,12 +77,32 @@ def _enum_metadata(datatype, enum_values, format_string, field_length=0):
         for code, label in enum_values.items():
             if not isinstance(code, int) or not isinstance(label, str):
                 raise TypeError("enum_values must map integer codes to string labels.")
-            pairs.append(f"{code}:{label.translate(_label_escapes)}")
+            pairs.append(f"{int(code)}:{label.translate(_label_escapes)}")
         enum_values = ",".join(pairs)
     if not isinstance(enum_values, str) or not enum_values:
         raise ValueError("SDDS_ENUM requires a nonempty enum_values mapping.")
     parse_enum_values(enum_values)
     return [enum_values]
+
+
+def _validate_enum_data(name, kind, definition, values, fixed):
+    """Check enum values before the native output routine truncates an existing file."""
+    mapping = parse_enum_values(definition[-1])
+    if fixed:
+        code = int(definition[5])
+        mapping = {code: mapping[code]}
+    labels = set(mapping.values())
+    cells = values if kind == "parameter" else chain.from_iterable(values)
+    for value in cells:
+        if isinstance(value, str):
+            valid = value in labels
+        else:
+            code = index(value)
+            if not -(2**31) <= code < 2**31:
+                raise OverflowError(f"Enum code {code} is out of range for {kind} {name!r}.")
+            valid = code in mapping
+        if not valid:
+            raise ValueError(f"Invalid enum value {value!r} for {kind} {name!r}.")
 
 
 def _sdds_error(message):
@@ -254,7 +275,7 @@ class SDDS:
             self.loaded_pages = 0
             while True:
                 page = read_page(self.index, *args)
-                if page == -1 and self.loaded_pages:
+                if page == -1:  # A layout without pages is also a valid dataset.
                     break
                 if page <= 0:
                     raise _sdds_error(f"Unable to read SDDS page {self.loaded_pages + 1}.")
@@ -268,8 +289,9 @@ class SDDS:
                     values.append(sddsdata.GetColumn(self.index, i) if rows else [])
                 self.loaded_pages += 1
 
-    def _validate_pages(self):
+    def _validate_pages(self, output):
         """Check page and row counts before opening the destination file."""
+        overwrite = os.path.isfile(output)
         page_counts = set()
         for kind, names, definitions, data in (
             ("parameter", self.parameterName, self.parameterDefinition, self.parameterData),
@@ -278,16 +300,15 @@ class SDDS:
         ):
             if not len(names) == len(definitions) == len(data):
                 raise ValueError(f"Unmatched {kind} names, definitions and data.")
+            if len(set(names)) != len(names):
+                raise ValueError(f"Duplicate {kind} name in SDDS layout.")
             for name, definition, values in zip(names, definitions, data):
-                if kind == "parameter" and definition[5] not in ("", None):
-                    # The header supplies the value on every page.
-                    if not len(values):
-                        continue
-                    if definition[4] == self.SDDS_ENUM:
-                        code = int(definition[5])
-                        label = parse_enum_values(definition[6]).get(code)
-                        if any(value not in (code, label) for value in values):
-                            raise ValueError(f"Conflicting values for fixed enum parameter {name!r}.")
+                fixed = kind == "parameter" and definition[5] not in ("", None)
+                if fixed and not len(values):
+                    continue  # The header supplies the value on every page.
+                datatype = definition[5 if kind == "array" else 4]
+                if datatype == self.SDDS_ENUM and (fixed or overwrite):
+                    _validate_enum_data(name, kind, definition, values, fixed)
                 page_counts.add(len(values))
         if len(self.arrayDimensions) != len(self.arrayName):
             raise ValueError("Unmatched array names and dimensions.")
@@ -295,6 +316,12 @@ class SDDS:
         if len(page_counts) > 1:
             raise ValueError("Unequal number of pages in SDDS data.")
         pages = next(iter(page_counts), 1 if self.parameterName else 0)
+        # ASCII has no page delimiter when the header supplies every value.
+        # The native writer always uses binary for .xz and .lzma destinations.
+        if (pages > 1 and self.mode == self.SDDS_ASCII and not output.endswith((".xz", ".lzma"))
+                and not self.columnName and not self.arrayName
+                and all(d[5] not in ("", None) for d in self.parameterDefinition)):
+            raise ValueError("ASCII cannot distinguish multiple pages with only fixed parameters. Use binary mode.")
         for page in range(pages):
             if len({len(column[page]) for column in self.columnData}) > 1:
                 raise ValueError(f"Unequal number of column rows on page {page + 1}.")
@@ -308,8 +335,9 @@ class SDDS:
 
     def save(self, output):
         """Write the dataset in the selected ASCII or binary mode."""
-        pages = self._validate_pages()
-        with self._dataset(sddsdata.InitializeOutput, self.mode, 1, *self.description, os.fspath(output)):
+        output = os.fspath(output)
+        pages = self._validate_pages(output)
+        with self._dataset(sddsdata.InitializeOutput, self.mode, 1, *self.description, output):
             for kind, names, definitions, define in (
                 ("parameter", self.parameterName, self.parameterDefinition, sddsdata.DefineParameter),
                 ("array", self.arrayName, self.arrayDefinition, sddsdata.DefineArray),
@@ -379,7 +407,9 @@ class SDDS:
         """
         metadata = _enum_metadata(type, enum_values, formatString)
         if type == self.SDDS_ENUM and fixedValue not in ("", None):
-            if not isinstance(fixedValue, (str, int)) or not re.fullmatch(r"-?[0-9]+", str(fixedValue)):
+            if isinstance(fixedValue, int):
+                fixedValue = int(fixedValue)
+            elif not isinstance(fixedValue, str) or not re.fullmatch(r"\s*-?[0-9]+\s*", fixedValue, re.ASCII):
                 raise ValueError("A fixed enum value must be a decimal code.")
             if int(fixedValue) not in parse_enum_values(metadata[0]):
                 raise ValueError(f"Unmapped fixed enum code {fixedValue!r}.")
