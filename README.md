@@ -408,8 +408,9 @@ environment with `build` and `wheel`. For `--no-isolation`, also install
   toolkit and extension on a compatible system.
 - macOS requires the Xcode command-line tools and `delocate>=0.13` in the
   packaging environment to bundle libraries and check the architecture.
-- Windows uses one wheel containing all seven CPython extensions. Build with
-  a Visual Studio x64 developer prompt so the OpenMP runtime is available.
+- Windows builds seven wheels, one for each standard CPython ABI from 3.8
+  through 3.14. Build from a Visual Studio x64 developer prompt so the OpenMP
+  runtime is available. Each wheel contains its matching extension and DLLs.
 
 ### Conda packages
 

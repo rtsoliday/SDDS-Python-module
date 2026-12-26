@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import unittest
 
-from packaging_common import VERSION, WINDOWS_MINORS
+from packaging_common import VERSION
 from sdds import sddsdata
 
 
@@ -28,7 +28,12 @@ class WheelTests(unittest.TestCase):
         cp = f"cp3{sys.version_info.minor}"
         tags = set(wheel.get_all("Tag"))
         if name == "soliday_sdds" and sys.platform == "win32":
-            self.assertEqual(tags, {f"cp3{minor}-none-win_amd64" for minor in WINDOWS_MINORS})
+            minor = sys.version_info.minor
+            self.assertEqual(tags, {f"{cp}-{cp}-win_amd64"})
+            self.assertEqual(set(dist.metadata["Requires-Python"].split(",")),
+                             {f">=3.{minor}", f"<3.{minor + 1}"})
+            self.assertEqual([p.as_posix() for p in dist.files if p.suffix == ".pyd"],
+                             [f"sdds/sddsdata{minor}.pyd"])
         else:
             platform = {"darwin": "macosx", "win32": "win_amd64",
                         "linux": "manylinux" if name == "soliday_sdds" else "linux"}[sys.platform]

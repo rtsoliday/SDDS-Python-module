@@ -1,15 +1,15 @@
 """Check native package selection without compiling or installing an extension."""
-import importlib.util
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("packaging_common", ROOT / "packaging_common.py")
-build = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(build)
+with patch.object(sys, "path", [str(ROOT), *sys.path]):
+    import packaging_common as build
+    from PyPI.build import build_wheel
 
 
 class PackagingTests(unittest.TestCase):
@@ -50,6 +50,38 @@ class PackagingTests(unittest.TestCase):
         self.assertIn("vcomp140.dll", files)
         self.assertEqual((self.stage / "sdds/vcomp140.dll").read_bytes(), b"runtime")
         self.assertEqual((self.stage / "sdds/sddsdata10.pyd").read_bytes(), b"3.10")
+
+    @patch("PyPI.build.sys", platform="win32")
+    @patch("subprocess.run")
+    def test_windows_wheel_per_cpython_abi(self, run, _windows_sys):
+        package = self.stage / "sdds"
+        package.mkdir(parents=True)
+        extensions = [f"sddsdata{minor}.pyd" for minor in build.WINDOWS_MINORS]
+        files = [*extensions, *build.WINDOWS_DLLS, "vcomp140.dll"]
+        for name in files:
+            (package / name).touch()
+
+        def simulate_build(command, *, cwd=None, check):
+            if command[2] == "build":
+                (cwd / "dist").mkdir()
+                (cwd / "dist/test.whl").touch()
+
+        run.side_effect = simulate_build
+        for minor in build.WINDOWS_MINORS:
+            with self.subTest(minor=minor):
+                wheel = build_wheel(sys.executable, ROOT / "PyPI/src", self.stage, files,
+                                    minor, "win_amd64", no_isolation=True)
+                stage = wheel.parent.parent
+                expected = f"sddsdata{minor}.pyd"
+                self.assertEqual([p.name for p in (stage / "sdds").glob("*.pyd")], [expected])
+                project = (stage / "pyproject.toml").read_text(encoding="utf-8")
+                self.assertIn(f'requires-python = ">=3.{minor},<3.{minor + 1}"', project)
+                self.assertEqual([name for name in extensions if name in project], [expected])
+                self.assertIn("vcomp140.dll", project)
+                cp = f"cp3{minor}"
+                run.assert_called_with([sys.executable, "-m", "wheel", "tags", "--remove",
+                                        "--python-tag", cp, "--abi-tag", cp, "--platform-tag",
+                                        "win_amd64", wheel], check=True)
 
     def test_unix_requires_the_build_interpreter_abi(self):
         for system, arch in (("Linux", "x86_64"), ("Darwin", "x86_64"), ("Darwin", "arm64")):

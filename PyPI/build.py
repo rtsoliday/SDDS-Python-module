@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from packaging_common import VERSION, bundle_linux_gsl, python_minors, python_requires, render_template, stage_package
+from packaging_common import VERSION, bundle_linux_gsl, python_minors, render_template, stage_package
 
 
 def build_python():
@@ -56,6 +56,33 @@ def repair_wheel(python, wheel):
     return result
 
 
+def build_wheel(python, src, stage, files, minor, tag, no_isolation):
+    cp = f"cp3{minor}"
+    if sys.platform == "win32":
+        # Each .pyd links to its own CPython DLL. Keep setuptools' build
+        # directories separate to avoid reusing a different minor's .pyd.
+        unused = {name for name in files if name.endswith(".pyd") and name != f"sddsdata{minor}.pyd"}
+        stage = shutil.copytree(stage, stage.parent / cp, ignore=shutil.ignore_patterns(*unused))
+        files = [name for name in files if name not in unused]
+
+    render_template(src / "pyproject.toml.template", stage / "pyproject.toml", {
+        "PYVERSION": VERSION,
+        "PYREQPYVER": f">=3.{minor},<3.{minor + 1}",
+        "PYFILES": json.dumps(files),
+    })
+    cmd = [python, "-m", "build", "--wheel"]
+    if no_isolation:
+        cmd.append("--no-isolation")
+    subprocess.run(cmd, cwd=stage, check=True)
+    wheel, = (stage / "dist").glob("*.whl")
+    # An ABI of "none" also matches free-threaded CPython, which cannot
+    # load these extensions. Use the exact CPython ABI on every platform.
+    subprocess.run([python, "-m", "wheel", "tags", "--remove", "--python-tag", cp,
+                    "--abi-tag", cp, "--platform-tag", tag, wheel], check=True)
+    wheel, = (stage / "dist").glob("*.whl")
+    return repair_wheel(python, wheel)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-isolation", action="store_true",
@@ -67,7 +94,8 @@ def main():
     # A binary sdist or a generic py3-none-any wheel would allow pip to
     # install this platform's native extensions on incompatible platforms.
     with tempfile.TemporaryDirectory() as tmp:
-        stage = Path(tmp)
+        # Validate all advertised Windows extensions before building any wheel.
+        stage = Path(tmp) / "package"
         files = stage_package(stage)
         shutil.copy2(src / "setup.py", stage)
         shutil.copy2(src / "sdds/__init__.py", stage / "sdds")
@@ -79,26 +107,12 @@ def main():
         else:
             tag = "win_amd64"
 
-        render_template(src / "pyproject.toml.template", stage / "pyproject.toml", {
-            "PYVERSION": VERSION,
-            "PYREQPYVER": python_requires(),
-            "PYFILES": json.dumps(files),
-        })
-        cmd = [python, "-m", "build", "--wheel"]
-        if args.no_isolation:
-            cmd.append("--no-isolation")
-        subprocess.run(cmd, cwd=stage, check=True)
-        wheel, = (stage / "dist").glob("*.whl")
-        tags = ".".join(f"cp3{minor}" for minor in python_minors())
-        abi = "none" if sys.platform == "win32" else tags
-        subprocess.run([python, "-m", "wheel", "tags", "--remove", "--python-tag", tags,
-                        "--abi-tag", abi, "--platform-tag", tag, wheel], check=True)
-        wheel, = (stage / "dist").glob("*.whl")
-        wheel = repair_wheel(python, wheel)
         dist = src / "dist"
         dist.mkdir(exist_ok=True)
-        output = shutil.copy2(wheel, dist)
-    print(f"Built {output}")
+        for minor in python_minors():
+            wheel = build_wheel(python, src, stage, files, minor, tag, args.no_isolation)
+            output = shutil.copy2(wheel, dist)
+            print(f"Built {output}")
 
 
 if __name__ == "__main__":
