@@ -28,16 +28,21 @@ def build_python():
 
 
 def stage_linux_gsl(package, python):
-    prefix = python.parent.parent
+    # A bare SONAME does not identify the linker's source directory. Prefer
+    # the interpreter used to build the extension, including a venv's base,
+    # before the active Conda environment and the wheel tooling interpreter.
+    prefixes = [Path(sys.prefix), Path(sys.base_prefix)]
+    if os.environ.get("CONDA_PREFIX"):
+        prefixes.append(Path(os.environ["CONDA_PREFIX"]))
+    prefixes.append(python.parent.parent)
     search_dirs = [
-        prefix / "lib", prefix / "lib64",
+        prefix / lib for prefix in dict.fromkeys(prefixes) for lib in ("lib", "lib64")
+    ]
+    search_dirs.extend([
         Path("/usr/local/oag/apps/lib/linux-x86_64"), Path("/usr/local/oag/apps/lib"),
         Path("/usr/lib64"), Path("/usr/lib/x86_64-linux-gnu"), Path("/lib64"),
         Path("/usr/lib"), Path("/lib"), Path("/opt/local/lib"), Path("/usr/local/lib"),
-    ]
-    if "CONDA_PREFIX" in os.environ:
-        conda = Path(os.environ["CONDA_PREFIX"])
-        search_dirs[:0] = [conda / "lib", conda / "lib64"]
+    ])
 
     return bundle_linux_gsl(package, search_dirs)
 

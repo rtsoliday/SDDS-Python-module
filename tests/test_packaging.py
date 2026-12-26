@@ -9,7 +9,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(ROOT), *sys.path]):
     import packaging_common as build
-    from PyPI.build import build_wheel
+    from PyPI.build import build_python, build_wheel, stage_linux_gsl
 
 
 class PackagingTests(unittest.TestCase):
@@ -102,6 +102,38 @@ class PackagingTests(unittest.TestCase):
     def test_conda_and_wheel_export_the_same_api(self):
         self.assertEqual((ROOT / "Anaconda/src/sdds/__init__.py").read_bytes(),
                          (ROOT / "PyPI/src/sdds/__init__.py").read_bytes())
+
+    @patch("subprocess.run")
+    @patch("subprocess.check_output")
+    def test_gsl_uses_native_interpreter_before_conda_and_packaging(self, query, _run):
+        native, base, conda, tools = [self.root / d for d in ("venv", "base", "conda", "tools")]
+        names = ["libgsl.so.27", "libgslcblas.so.0"]
+        libraries = [native / "lib", base / "lib64", conda / "lib", tools / "lib64"]
+        for directory in libraries:
+            directory.mkdir(parents=True)
+            for name in names:
+                (directory / name).write_bytes(directory.parent.name.encode())
+
+        def patchelf(command, *, text):
+            _, option, binary = command
+            if option == "--print-needed":
+                return "\n".join(names) if binary.name == "sddsdata.so" else "libc.so.6"
+            self.assertEqual(option, "--print-soname")
+            return binary.name
+
+        query.side_effect = patchelf
+        with patch.object(sys, "prefix", str(native)), patch.object(sys, "base_prefix", str(base)), \
+                patch.dict("os.environ", PYPI_PYTHON=str(tools / "bin/python"), CONDA_PREFIX=str(conda)):
+            for directory in libraries:
+                # Remove each candidate in turn to exercise all fallbacks.
+                with self.subTest(source=directory):
+                    stage = self.stage / directory.parent.name
+                    stage.mkdir(parents=True)
+                    (stage / "sddsdata.so").touch()
+                    self.assertEqual(stage_linux_gsl(stage, build_python()), names)
+                    for name in names:
+                        self.assertEqual((stage / name).read_bytes(), directory.parent.name.encode())
+                        (directory / name).unlink()
 
     @patch("subprocess.run")
     @patch("subprocess.check_output")
