@@ -1,5 +1,7 @@
 """Check installed wheel metadata for the PyPI and Conda builds."""
+import base64
 from email.parser import Parser
+import hashlib
 from importlib import metadata
 from pathlib import Path
 import sys
@@ -10,6 +12,20 @@ from sdds import sddsdata
 
 
 class WheelTests(unittest.TestCase):
+    def check_conda_metadata(self, dist):
+        self.assertIsNone(dist.read_text("direct_url.json"))
+        self.assertTrue(dist.files)
+        for entry in dist.files:
+            with self.subTest(entry=entry):
+                self.assertNotEqual(entry.name, "direct_url.json")
+                path = entry.locate()
+                if entry.size is not None:
+                    self.assertEqual(entry.size, path.stat().st_size)
+                if entry.hash is not None:
+                    digest = hashlib.new(entry.hash.mode, path.read_bytes()).digest()
+                    encoded = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+                    self.assertEqual(entry.hash.value, encoded)
+
     def test_installed_binary_distribution(self):
         binary = Path(sddsdata.__file__).resolve()
         # Older importlib.metadata needs the normalized PyPI name.
@@ -23,6 +39,8 @@ class WheelTests(unittest.TestCase):
         else:
             self.skipTest("Running directly from a staged package")
         self.assertEqual(dist.version, VERSION)
+        if name == "sdds":
+            self.check_conda_metadata(dist)
         wheel = Parser().parsestr(dist.read_text("WHEEL"))
         self.assertEqual(wheel["Root-Is-Purelib"], "false")
         cp = f"cp3{sys.version_info.minor}"

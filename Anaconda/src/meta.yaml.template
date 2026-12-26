@@ -7,6 +7,9 @@ source:
 
 build:
   number: 0
+  # The recipe also stages the binaries for every supported Python variant.
+  # Only the host's selected files belong in the Conda archive.
+  include_recipe: false
   # Windows stages prebuilt binaries and has no separate build environment.
   merge_build_host: true  # [win]
   skip: true  # [osx and x86_64 and py>=314]
@@ -14,6 +17,7 @@ build:
     - "{{ PYTHON }} prepare_runtime.py <RUNTIME_BINARIES>"  # [not win]
     - "{{ PYTHON }} -m pip install . --no-deps --no-build-isolation -vv"
     - "patchelf --set-rpath '$ORIGIN/../../..' ${SP_DIR}/sdds/sddsdata.so"  # [linux]
+    - "{{ PYTHON }} finalize_metadata.py <VERSION> <RUNTIME_BINARIES>"
 
 requirements:
   host:

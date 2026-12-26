@@ -1,4 +1,5 @@
-"""Verify the Conda recipe's handling of prebuilt Unix extensions."""
+"""Verify how the Conda recipe packages prebuilt extensions."""
+import csv
 from pathlib import Path
 import sys
 import tempfile
@@ -6,7 +7,9 @@ import unittest
 from unittest.mock import patch
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]), *sys.path]):
+    from Anaconda import build as conda
     from Anaconda.build import linux_requirements, native_requirements
+    from Anaconda.src.finalize_metadata import finalize_metadata
     from Anaconda.src.prepare_runtime import prepare_runtime
 
 
@@ -17,6 +20,42 @@ class CondaTests(unittest.TestCase):
         self.prefix = Path(tmp.name)
         (self.prefix / "lib").mkdir()
         self.binary = self.prefix / "sddsdata.so"
+
+    def test_recipe_excludes_staged_sources_and_finalizes_installed_files(self):
+        src = self.prefix / "src"
+        src.mkdir()
+        for template in Path(conda.__file__).with_name("src").glob("*.template"):
+            (src / template.name).write_bytes(template.read_bytes())
+        with patch.object(conda, "__file__", str(self.prefix / "build.py")), \
+                patch.object(conda, "stage_package", return_value=["sddsdata.so"]), \
+                patch.object(conda, "native_requirements", return_value=([], [])), patch("builtins.print"):
+            conda.main()
+            recipe = (src / "meta.yaml").read_text(encoding="utf-8")
+            build = recipe.split("build:\n", 1)[1].split("requirements:", 1)[0]
+            self.assertIn("  include_recipe: false", build.splitlines())
+            self.assertLess(build.index("pip install"), build.index("finalize_metadata.py"))
+
+    def test_conda_removes_temporary_source_and_invalidated_record_fields(self):
+        dist = self.prefix / "sdds-6.0.0.dist-info"
+        dist.mkdir()
+        url = dist / "direct_url.json"
+        url.write_text('{"url": "file:///temporary/work"}', encoding="utf-8")
+        record = dist / "RECORD"
+        mutable = [f"{dist.name}/INSTALLER", "sdds/sddsdata.so", "sdds/libomp.dylib"]
+        unchanged = ["sdds/sdds.py", "sdds/sddsdata12.pyd", "sdds/rpnlib.dll", f"{dist.name}/METADATA"]
+        with record.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream)
+            for name in [*mutable, *unchanged, f"{dist.name}/direct_url.json"]:
+                writer.writerow((name, "sha256=original", "42"))
+            writer.writerow((f"{dist.name}/RECORD", "", ""))
+        finalize_metadata(dist, ["sddsdata.so", "libomp.dylib"])
+        self.assertFalse(url.exists())
+        with record.open(encoding="utf-8", newline="") as stream:
+            rows = list(csv.reader(stream))
+        expected = [[name, "", ""] for name in mutable]
+        expected.extend([name, "sha256=original", "42"] for name in unchanged)
+        expected.append([f"{dist.name}/RECORD", "", ""])
+        self.assertEqual(rows, expected)
 
     @patch("subprocess.check_output")
     def test_linux_runtime_requirements(self, query):
