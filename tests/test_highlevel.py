@@ -402,6 +402,36 @@ class TestHighLevel(unittest.TestCase):
         data.save(self.path)
         self.assertEqual(sdds.load(self.path).getParameterValue("p"), "é")
 
+    def test_ascii_quoted_strings_with_backslash_runs(self):
+        strings = ["a b" + "\\" * n for n in range(6)] + ['a b' + "\\" * 2 + '"quoted"']
+        for suffix in (".sdds", ".sdds.gz"):
+            path = self.path.with_suffix(suffix)
+            for kind in ("parameter", "array", "column", "single_column", "enum_layout"):
+                with self.subTest(suffix=suffix, kind=kind):
+                    data = sdds.SDDS()
+                    data.mode = sdds.SDDS_BINARY
+                    if kind == "enum_layout":
+                        data.defineParameter("e", type=sdds.SDDS_ENUM, fixedValue=0, enum_values={0: "OK"})
+                    if kind == "parameter":
+                        data.defineSimpleParameter("s", sdds.SDDS_STRING)
+                        data.setParameterValue("s", strings[2])
+                    elif kind == "array":
+                        data.defineSimpleArray("s", sdds.SDDS_STRING, 1)
+                        data.setArrayValueList("s", strings, [len(strings)])
+                    else:
+                        data.defineSimpleColumn("s", sdds.SDDS_STRING)
+                        data.setColumnValueList("s", strings)
+                    if kind != "single_column":
+                        data.defineSimpleColumn("id", sdds.SDDS_LONG)
+                        data.setColumnValueList("id", list(range(len(strings))))
+                    data.save(path)
+                    saved = sdds.read(path)
+                    saved.binary = False
+                    sdds.write(saved, path)
+                    actual = sdds.read(path)
+                    self.assertFalse(actual.binary)
+                    self.assertEqual(actual.values, saved.values)
+
     def test_legacy_header_does_not_silently_fold_newlines(self):
         for mode in (sdds.SDDS_BINARY, sdds.SDDS_ASCII):
             for fixed in (True, False):

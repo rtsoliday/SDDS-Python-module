@@ -410,6 +410,8 @@ if __name__ == "__main__":
 ## Building and testing
 
 Place the [SDDS toolkit](https://github.com/rtsoliday/SDDS) alongside this checkout.
+Rebuild the toolkit and extension together to include the ASCII quoted-string
+and long-double range fixes.
 On Windows, also provide the sibling GSL checkout, MSVC x64 tools, Cygwin, GNU Make
 and the CPython installations under `C:\Python38` through `C:\Python314`.
 Run `make sdds` to build the native libraries and extensions. On Linux and
