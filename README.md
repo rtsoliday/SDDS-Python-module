@@ -82,7 +82,10 @@ layout with only fixed parameters or no fields represents one page. Use
 binary mode to preserve other page counts for these layouts.
 A page value supplied for a fixed parameter must agree with the header.
 Use `r"\000"` for a fixed empty string. An empty definition string
-means the parameter is supplied on each page.
+means the parameter is supplied on each page. Fixed strings use SDDS escapes.
+Use `r"\012"` for a newline and `r"\\"` for a literal backslash. Layouts without
+enums cannot preserve literal newlines in header metadata, so the high-level
+writer rejects them. Fixed strings must decode to valid UTF-8.
 Fixed integer values must fit their declared type. For
 `SDDS_CHARACTER`, use one character with a code point from 0 through 255.
 
@@ -93,7 +96,8 @@ enums retain the toolkit's usual minimum format version. The toolkit writes
 Windows and Apple Silicon, where the native 80-bit binary format is unavailable.
 Python returns these values as ordinary double-precision floats. Reading a
 finite extended value that would become infinity or underflow to zero raises
-an OverflowError.
+an OverflowError. The writer also rejects fixed long doubles outside that
+range and finite nonzero values that would round to zero in SDDS_FLOAT.
 
 `SDDS.save()` and `write()` write regular files to a temporary location in
 the destination directory and check that the closed file's header can be

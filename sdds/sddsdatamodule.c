@@ -789,6 +789,8 @@ static PyObject* sddsdata_DefineSimpleParameter( PyObject* self, PyObject* args 
   return PyLong_FromLong(SDDS_DefineSimpleParameter(&dataset_f[fileIndex], name, units, type));
 }
 
+static int validate_fixed_values(SDDS_DATASET *dataset);
+
 /**
  * @brief Writes the layout of an SDDS dataset.
  *
@@ -804,6 +806,8 @@ static PyObject* sddsdata_WriteLayout( PyObject* self, PyObject* args )
   if (!PyArg_ParseTuple(args, "O&", parse_dataset_index, &fileIndex)) {
     return 0;
   }
+  if (!validate_fixed_values(&dataset_f[fileIndex]))
+    return NULL;
   return PyLong_FromLong(SDDS_WriteLayout(&dataset_f[fileIndex]));
 }
 
@@ -2711,7 +2715,7 @@ static int convert_value(PyObject *value, int32_t type, const SDDS_ENUM_DEFINITI
     double number = PyFloat_AsDouble(value);
     if (PyErr_Occurred())
       return 0;
-    if (Py_IS_FINITE(number) && fabs(number) > FLT_MAX) {
+    if (Py_IS_FINITE(number) && (fabs(number) > FLT_MAX || (number != 0 && (float)number == 0))) {
       PyErr_SetString(PyExc_OverflowError, "Number out of range for SDDS_FLOAT");
       return 0;
     }
@@ -3062,6 +3066,32 @@ static PyObject *python_value(int32_t type, const void *data, Py_ssize_t i)
   default:
     return PyErr_Format(PyExc_TypeError, "Unsupported SDDS type %d", type);
   }
+}
+
+/* Header-only validation cannot catch a fixed value that decodes to
+ * invalid UTF-8 or a long double that cannot be returned to Python. Use
+ * the same conversions as the reader, even when page values are omitted. */
+static int validate_fixed_values(SDDS_DATASET *dataset)
+{
+  int32_t i;
+  for (i = 0; i < dataset->layout.n_parameters; i++) {
+    PARAMETER_DEFINITION *d = &dataset->layout.parameter_definition[i];
+    SDDS_SCALAR fixed;
+    PyObject *value;
+    if (!d->fixed_value || (d->type != SDDS_STRING && d->type != SDDS_LONGDOUBLE))
+      continue;
+    if (!SDDS_GetFixedValueParameter(dataset, d->name, &fixed)) {
+      PyErr_Format(PyExc_ValueError, "Cannot decode fixed value for SDDS parameter '%s'", d->name);
+      return 0;
+    }
+    value = python_value(d->type, &fixed, 0);
+    if (d->type == SDDS_STRING)
+      SDDS_Free((void *)fixed.s);
+    if (!value)
+      return 0;
+    Py_DECREF(value);
+  }
+  return 1;
 }
 
 static PyObject *python_values(int32_t type, const void *data, int64_t count)

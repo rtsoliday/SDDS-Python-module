@@ -385,3 +385,68 @@ class TestHighLevel(unittest.TestCase):
             path = self.path.with_suffix(suffix)
             data.save(path)
             self.assertEqual(sdds.read(path).values, {"p": [0, 0]})
+
+    def test_fixed_values_must_be_readable_before_replacing_file(self):
+        for kind, value, error in [(sdds.SDDS_LONGDOUBLE, "1e400", OverflowError),
+                                   (sdds.SDDS_LONGDOUBLE, "1e-400", OverflowError),
+                                   (sdds.SDDS_STRING, r"\377", UnicodeDecodeError)]:
+            with self.subTest(value=value):
+                data = sdds.SDDS()
+                data.defineParameter("p", type=kind, fixedValue=value)
+                self.path.write_bytes(b"original")
+                with self.assertRaises(error):
+                    data.save(self.path)
+                self.assertEqual(self.path.read_bytes(), b"original")
+        data = sdds.SDDS()
+        data.defineParameter("p", type=sdds.SDDS_STRING, fixedValue=r"\303\251")
+        data.save(self.path)
+        self.assertEqual(sdds.load(self.path).getParameterValue("p"), "é")
+
+    def test_legacy_header_does_not_silently_fold_newlines(self):
+        for mode in (sdds.SDDS_BINARY, sdds.SDDS_ASCII):
+            for fixed in (True, False):
+                with self.subTest(mode=mode, fixed=fixed):
+                    data = sdds.SDDS()
+                    data.mode = mode
+                    data.defineParameter("p", type=sdds.SDDS_STRING,
+                                         fixedValue="one\ntwo" if fixed else r"one\012two")
+                    data.setParameterValue("p", "one\ntwo")
+                    if not fixed:
+                        data.setDescription("one\ntwo", "")
+                    self.path.write_bytes(b"original")
+                    with self.assertRaisesRegex(ValueError, "newlines"):
+                        data.save(self.path)
+                    self.assertEqual(self.path.read_bytes(), b"original")
+                    if fixed:
+                        data.defineParameter("e", type=sdds.SDDS_ENUM, enum_values={0: "OK"}, fixedValue=0)
+                    else:
+                        data.setDescription("", "")
+                    data.save(self.path)
+                    self.assertEqual(sdds.load(self.path).getParameterValue("p"), "one\ntwo")
+
+    @unittest.skipIf(os.name == "nt", "POSIX symbolic links")
+    def test_dangling_directory_link_does_not_create_a_regular_file(self):
+        target = self.path.with_name("missing")
+        for suffix in ("/", "/."):
+            os.symlink(target.name + suffix, self.path)
+            with self.assertRaises(FileNotFoundError):
+                sdds.SDDS().save(self.path)
+            self.assertFalse(target.exists())
+            self.path.unlink()
+
+    def test_gzip_end_of_input(self):
+        path = self.path.with_suffix(".gz")
+        for counted in (False, True):
+            header = (b"SDDS1\n&column name=x, type=long &end\n"
+                      + (b"&data mode=ascii &end\n2\n" if counted else
+                         b"&data mode=ascii, no_row_counts=1 &end\n"))
+            for ending in (b"\n", b""):
+                content = gzip.compress(header + b"1\n2" + ending)
+                for reader, args, expected in ((sdds.load, (), [1, 2]), (sdds.loadSparse, (2, 0), [1]),
+                                               (sdds.loadLastRows, (1,), [2])):
+                    with self.subTest(counted=counted, ending=ending, reader=reader.__name__):
+                        path.write_bytes(content)
+                        self.assertEqual(reader(path, *args).getColumnValueLists("x"), [expected])
+                        path.write_bytes(content[:-4])
+                        with self.assertRaises(ValueError):
+                            reader(path, *args)

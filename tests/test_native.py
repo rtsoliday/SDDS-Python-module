@@ -264,3 +264,15 @@ class TestNativeValues(unittest.TestCase):
                 self.assertEqual(loaded.getColumnValueLists("x"), [[2, 3], [4], [7, 8]])
                 self.assertEqual(loaded.getColumnValueLists("y"), [["b", "c"], ["d"], ["g", "h"]])
                 self.assertEqual(loaded.getColumnValueLists("z"), [[0, 1], [0], [1, 0]])
+
+    def test_float_underflow_does_not_silently_become_zero(self):
+        self.start_output()
+        i = self.index
+        self.assertEqual(sddsdata.DefineSimpleColumn(i, "f", "", sdds.SDDS_FLOAT), 1)
+        self.assertEqual(sddsdata.WriteLayout(i), 1)
+        self.assertEqual(sddsdata.StartPage(i, 2), 1)
+        for value in (1e-80, -1e-80):
+            with self.assertRaises(OverflowError):
+                sddsdata.SetColumn(i, "f", [0, value])
+        self.assertEqual(sddsdata.SetColumn(i, "f", [0, 2.0**-140]), 1)
+        self.assertEqual(sddsdata.GetColumn(i, "f"), [0, 2.0**-140])

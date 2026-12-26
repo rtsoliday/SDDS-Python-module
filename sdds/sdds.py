@@ -112,7 +112,12 @@ def _output_path(output):
         # Only the leaf may be missing. Non-strict resolution can silently
         # turn missing/../file into an overwrite of a different file.
         while target.is_symlink():
-            target = target.parent / os.readlink(target)
+            link = os.readlink(target)
+            # Path normalizes a trailing separator or "/." away, but those
+            # targets require a directory and cannot name a new regular file.
+            if os.path.basename(link) in ("", "."):
+                raise
+            target = target.parent / link
         target = target.parent.resolve(strict=True) / target.name
     else:
         if not stat.S_ISREG(existing.st_mode):
@@ -341,6 +346,16 @@ class SDDS:
 
     def _validate_pages(self, output):
         """Check page and row counts before opening the destination file."""
+        # The toolkit uses a legacy header unless there is an enum. Its
+        # parser folds physical newlines to spaces even inside quoted values.
+        has_enum = (any(d[4] == self.SDDS_ENUM for d in self.parameterDefinition + self.columnDefinition)
+                    or any(d[5] == self.SDDS_ENUM for d in self.arrayDefinition))
+        if not has_enum:
+            # Fixed characters are escaped by the native binding.
+            fields = [self.description, *self.arrayDefinition, *self.columnDefinition]
+            fields.extend(d[:5] if d[4] == self.SDDS_CHARACTER else d for d in self.parameterDefinition)
+            if any(isinstance(item, str) and "\n" in item for field in fields for item in field):
+                raise ValueError(r"Legacy SDDS headers cannot preserve newlines. Use \012 in fixed strings.")
         page_counts = set()
         for kind, names, definitions, data in (
             ("parameter", self.parameterName, self.parameterDefinition, self.parameterData),
