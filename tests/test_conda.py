@@ -52,6 +52,38 @@ class CondaTests(unittest.TestCase):
         run.assert_called_once_with(["patchelf", "--replace-needed", "/usr/lib/liblzma.so.5",
                                      "liblzma.so.5", self.binary], check=True)
 
+    @patch("sys.platform", "darwin")
+    @patch("platform.machine", return_value="arm64")
+    @patch("subprocess.check_output")
+    def test_macos_floor_includes_bundled_runtime(self, query, _machine):
+        runtime = self.prefix / "libomp.dylib"
+        query.side_effect = [
+            "sddsdata.so:\n\t@loader_path/libomp.dylib\n\t/usr/lib/libz.1.dylib\n",
+            "libomp.dylib:\n\t/usr/lib/libSystem.B.dylib\n",
+            "cmd LC_BUILD_VERSION\n  minos 11.9\n  sdk 26.5\n",
+            "cmd LC_BUILD_VERSION\n  minos 11.10\n  sdk 26.5\n  version 1267.0\n",
+        ]
+        self.assertEqual(native_requirements([self.binary, runtime]), ([], ["__osx >=11.10"]))
+        query.assert_any_call(["otool", "-arch", "arm64", "-l", runtime], text=True)
+
+    @patch("sys.platform", "darwin")
+    @patch("platform.machine", return_value="x86_64")
+    @patch("subprocess.check_output")
+    def test_macos_intel_target_and_shared_libraries(self, query, _machine):
+        query.side_effect = [
+            "sddsdata.so:\n\t/opt/local/lib/libgsl.27.dylib\n\t@rpath/liblzma.5.dylib\n"
+            "\t/usr/lib/libz.1.dylib\n",
+            "cmd LC_VERSION_MIN_MACOSX\n  cmdsize 16\n  version 10.13.6\n  sdk 13.0\n",
+        ]
+        host, run = native_requirements([self.binary])
+        self.assertEqual(host, ["gsl", "xz"])
+        self.assertEqual(run, ["{{ pin_compatible('gsl', max_pin='x.x') }}", "xz", "__osx >=10.13.6"])
+        query.assert_any_call(["otool", "-arch", "x86_64", "-L", self.binary], text=True)
+        query.assert_any_call(["otool", "-arch", "x86_64", "-l", self.binary], text=True)
+        query.side_effect = ["sddsdata.so:\n", "cmd LC_BUILD_VERSION\n  sdk 13.0\n"]
+        with self.assertRaisesRegex(RuntimeError, "macOS deployment target"):
+            native_requirements([self.binary])
+
     @patch("sys.platform", "win32")
     def test_windows_has_no_external_unix_requirements(self):
         self.assertEqual(native_requirements([]), ([], []))

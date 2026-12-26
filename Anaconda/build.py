@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage a local recipe for conda-build, using only the selected native libraries."""
 from pathlib import Path
+import platform
 import re
 import subprocess
 import sys
@@ -25,12 +26,26 @@ def linux_requirements(binary):
     return requirements
 
 
+def macos_version(binary):
+    """Read the deployment target for the native slice of a Mach-O file."""
+    info = subprocess.check_output(["otool", "-arch", platform.machine(), "-l", binary], text=True)
+    # Older Intel builds use LC_VERSION_MIN_MACOSX. LC_BUILD_VERSION also
+    # lists the SDK and linker versions, which are not deployment targets.
+    match = re.search(r"\b(?:minos|LC_VERSION_MIN_MACOSX\s+cmdsize\s+\d+\s+version)\s+(\d+(?:\.\d+)+)", info)
+    if not match:
+        raise RuntimeError(f"Cannot determine the macOS deployment target for {binary}")
+    return tuple(map(int, match.group(1).split(".")))
+
+
 def native_requirements(binaries):
     """Select Conda dependencies from the files that will actually ship."""
     host = sorted({package for binary in binaries for _, package in runtime_links(binary)})
     run = ["{{ pin_compatible('gsl', max_pin='x.x') }}" if name == "gsl" else name for name in host]
     if sys.platform.startswith("linux"):
         run.extend(linux_requirements(binaries[0]))
+    elif sys.platform == "darwin":
+        floor = max(macos_version(binary) for binary in binaries)
+        run.append("__osx >=" + ".".join(map(str, floor)))
     return host, run
 
 

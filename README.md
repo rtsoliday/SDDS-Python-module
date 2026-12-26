@@ -415,7 +415,8 @@ environment with `build` and `wheel`. For `--no-isolation`, also install
 
 Use `python Anaconda/build.py` to stage the recipe. The recipe includes GSL,
 xz and zlib when the packaged binaries link to those external libraries.
-On Linux, provide `readelf`
+On macOS, the highest deployment target among the extension and bundled
+libraries sets the minimum macOS version. On Linux, provide `readelf`
 (binutils) and `patchelf` on PATH. For shared GSL, build against the version
 available in the Conda host so that the required library names match.
 For example, in a Linux Conda environment containing Python and GSL, run
