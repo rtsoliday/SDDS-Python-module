@@ -85,6 +85,7 @@ Use `r"\000"` for a fixed empty string. An empty definition string
 means the parameter is supplied on each page. Fixed strings use SDDS escapes.
 Use `r"\012"` for a newline, `r"\042"` for a double quote and `r"\\"` for a
 literal backslash in a fixed string. Fixed strings must decode to valid UTF-8.
+An escaped NUL is allowed only as the entire value of an empty fixed string.
 Without enums the high-level writer rejects literal newlines and unescaped
 double quotes in header metadata before opening the destination. Legacy
 readers would replace the newlines with spaces and retain the backslashes

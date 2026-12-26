@@ -3068,6 +3068,28 @@ static PyObject *python_value(int32_t type, const void *data, Py_ssize_t i)
   }
 }
 
+/* SDDS_GetFixedValueParameter copies a C string, losing everything after
+ * a decoded NUL. Check the original escapes first. A single zero escape
+ * represents an empty fixed string. */
+static int fixed_string_has_nul(const char *text)
+{
+  const char *p = text;
+  if (!strcmp(text, "\\0") || !strcmp(text, "\\00") || !strcmp(text, "\\000"))
+    return 0;
+  while ((p = strchr(p, '\\')) && p[1]) {
+    /* One escape consumes at most three digits. Let the toolkit interpret
+     * the byte, including numeric escapes that wrap to zero. */
+    char escape[5];
+    strncpy(escape, p, sizeof(escape) - 1);
+    escape[sizeof(escape) - 1] = 0;
+    SDDS_InterpretEscapes(escape);
+    if (!escape[0])
+      return 1;
+    p += 2;  /* Skip both bytes of a literal escaped backslash. */
+  }
+  return 0;
+}
+
 /* Header-only validation cannot catch a fixed value that decodes to
  * invalid UTF-8 or a long double that cannot be returned to Python. Use
  * the same conversions as the reader, even when page values are omitted. */
@@ -3080,6 +3102,10 @@ static int validate_fixed_values(SDDS_DATASET *dataset)
     PyObject *value;
     if (!d->fixed_value || (d->type != SDDS_STRING && d->type != SDDS_LONGDOUBLE))
       continue;
+    if (d->type == SDDS_STRING && fixed_string_has_nul(d->fixed_value)) {
+      PyErr_Format(PyExc_ValueError, "Fixed SDDS string '%s' contains an escaped NUL", d->name);
+      return 0;
+    }
     if (!SDDS_GetFixedValueParameter(dataset, d->name, &fixed)) {
       PyErr_Format(PyExc_ValueError, "Cannot decode fixed value for SDDS parameter '%s'", d->name);
       return 0;

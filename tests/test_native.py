@@ -276,3 +276,40 @@ class TestNativeValues(unittest.TestCase):
                 sddsdata.SetColumn(i, "f", [0, value])
         self.assertEqual(sddsdata.SetColumn(i, "f", [0, 2.0**-140]), 1)
         self.assertEqual(sddsdata.GetColumn(i, "f"), [0, 2.0**-140])
+
+    def test_escaped_nul_cannot_truncate_a_fixed_string(self):
+        self.start_output()
+        self.assertEqual(sddsdata.DefineParameter(self.index, "p", "", "", "", "",
+                                                  sdds.SDDS_STRING, r"abc\000def"), 0)
+        with self.subTest(api="WriteLayout"), self.assertRaisesRegex(ValueError, "NUL"):
+            sddsdata.WriteLayout(self.index)
+        self.assertEqual(sddsdata.Terminate(self.index), 1)
+
+        path = Path(self.filename)
+        path.write_bytes(b"original")
+        # The toolkit accumulates up to three digits in base eight, even
+        # accepting 8 and 9, and stores the result in one byte.
+        for text in (r"a\0b", r"\00tail", r"abc\000", r"\0000", r"abc\000\377",
+                     r"\\\000tail", r"a\400b", r"a\380b"):
+            with self.subTest(text=text):
+                data = sdds.SDDS()
+                data.defineParameter("p", type=sdds.SDDS_STRING, fixedValue=text)
+                with self.assertRaisesRegex(ValueError, "NUL"):
+                    data.save(path)
+                self.assertEqual(path.read_bytes(), b"original")
+
+    def test_valid_fixed_string_escapes_round_trip(self):
+        cases = [(r"\0", ""), (r"\00", ""), (r"\000", ""),
+                 (r"abc\\000def", r"abc\000def"), (r"\\\012", "\\\n"),
+                 (r"\0123", "\n3"), (r"\303\251", "é")]
+        data = sdds.SDDS()
+        for i, (text, _) in enumerate(cases):
+            data.defineParameter(f"p{i}", type=sdds.SDDS_STRING, fixedValue=text)
+        for mode in (sdds.SDDS_ASCII, sdds.SDDS_BINARY):
+            with self.subTest(mode=mode):
+                data.mode = mode
+                data.save(self.filename)
+                for _ in range(2):
+                    loaded = sdds.load(self.filename)
+                    self.assertEqual(loaded.parameterData, [[value] for _, value in cases])
+                    loaded.save(self.filename)
