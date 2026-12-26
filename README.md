@@ -1,6 +1,13 @@
-# SDDS Python Module
+# Official SDDS Python Module
 
-The `sdds` Python module provides a high-level interface for creating, manipulating, and reading **Self Describing Data Sets (SDDS)** files, a file protocol designed for storing and transferring scientific data.
+This is the official Python interface to the [SDDS toolkit](https://github.com/rtsoliday/SDDS)
+developed at Argonne National Laboratory. It reads and writes **Self Describing
+Data Sets (SDDS)** files using the native SDDS library.
+
+Install **`soliday.sdds`** from PyPI and use **`import sdds`** in Python.
+The [PyLHC project](https://github.com/pylhc/sdds) publishes a separate distribution
+named `sdds` on PyPI. Both distributions use the same import name, so install them
+in separate environments.
 
 ## Features
 
@@ -8,7 +15,7 @@ The `sdds` Python module provides a high-level interface for creating, manipulat
 - Support for parameters, arrays, and columns, including SDDS6 enums.
 - Define and manipulate data with ease.
 - Multi-page data handling for advanced use cases.
-- Includes mostly compatible read() and write() functions similar to the PyLHC sdds module. Unlike the PyLHC version, this module works with multi-page SDDS files and with column data.
+- The `read()` and `write()` functions offer an interface similar to PyLHC's, with support for multiple pages and column data.
 
 ## Requirements
 
@@ -17,11 +24,13 @@ The `sdds` Python module provides a high-level interface for creating, manipulat
 
 ## Installation
 
-You can install the `sdds` module directly using `pip` or `conda`:
+Choose one installation method. For PyPI, run
 
 ```bash
 python -m pip install soliday.sdds
 ```
+
+For Conda, run
 
 ```bash
 conda install soliday::sdds
