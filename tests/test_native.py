@@ -1,6 +1,7 @@
 """Round-trip tests for the native sddsdata conversion routines."""
 
 from enum import IntEnum
+import gzip
 from pathlib import Path
 import tempfile
 import unittest
@@ -177,3 +178,17 @@ class TestNativeValues(unittest.TestCase):
                 self.assertEqual(sddsdata.GetColumn(i, "name"), ["雪"])
                 self.assertEqual(sddsdata.GetColumn(i, "x"), [9])
                 self.assertEqual(sddsdata.GetColumn(i, "state"), [1])
+
+    def test_last_rows_without_ascii_row_counts(self):
+        content = (b"SDDS6\n&column name=x, type=long &end\n&column name=y, type=string &end\n"
+                   b'&column name=z, type=enum, enum_values="0:OFF,1:ON" &end\n'
+                   b"&data mode=ascii, no_row_counts=1 &end\n"
+                   b"1 a 1\n2 b 0\n3 c 1\n\n4 d 0\n\n5 e 1\n6 f 0\n7 g 1\n8 h 0\n")
+        for suffix, source in [("", content), (".gz", gzip.compress(content))]:
+            path = Path(self.filename + suffix)
+            path.write_bytes(source)
+            with self.subTest(suffix=suffix):
+                loaded = sdds.loadLastRows(path, 2)
+                self.assertEqual(loaded.getColumnValueLists("x"), [[2, 3], [4], [7, 8]])
+                self.assertEqual(loaded.getColumnValueLists("y"), [["b", "c"], ["d"], ["g", "h"]])
+                self.assertEqual(loaded.getColumnValueLists("z"), [[0, 1], [0], [1, 0]])

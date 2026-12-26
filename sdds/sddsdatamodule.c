@@ -1357,12 +1357,26 @@ static PyObject* sddsdata_ReadPageLastRows( PyObject* self, PyObject* args )
 {
   long fileIndex;
   long long last_rows;
+  SDDS_DATASET *dataset;
+  int32_t page;
   if (!PyArg_ParseTuple(args, "O&L", parse_dataset_index, &fileIndex, &last_rows)) {
     return 0;
   }
   if (last_rows <= 0)
     return PyErr_Format(PyExc_ValueError, "Expected a positive SDDS row count");
-  return PyLong_FromLong(SDDS_ReadPageLastRows(&dataset_f[fileIndex], last_rows));
+  dataset = &dataset_f[fileIndex];
+  page = SDDS_ReadPageLastRows(dataset, last_rows);
+  /* Without an ASCII row count the toolkit cannot compute the starting
+   * offset in advance, so it returns the full page. Keep just its tail. */
+  if (page > 0 && dataset->layout.data_mode.mode == SDDS_ASCII &&
+      dataset->layout.data_mode.no_row_counts && dataset->n_rows > last_rows) {
+    int64_t row;
+    for (row = 0; row < dataset->n_rows; row++)
+      dataset->row_flag[row] = row >= dataset->n_rows - last_rows;
+    if (!SDDS_DeleteUnsetRows(dataset))
+      return PyLong_FromLong(0);
+  }
+  return PyLong_FromLong(page);
 }
 
 /**
