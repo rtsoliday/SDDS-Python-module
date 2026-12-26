@@ -77,8 +77,8 @@ Fixed integer values must fit their declared type. For
 The writer chooses SDDS6 when the layout contains an enum. For older readers,
 convert enums explicitly with `sddscast` or use primitive fields. Files without
 enums retain the toolkit's usual minimum format version. The toolkit writes
-`.xz` and `.lzma` files in binary mode. On Windows, use ASCII for
-`SDDS_LONGDOUBLE` because the native 80-bit binary format is unavailable.
+`.xz` and `.lzma` files in binary mode. Use ASCII for `SDDS_LONGDOUBLE` on
+Windows and Apple Silicon, where the native 80-bit binary format is unavailable.
 
 `SDDS.save()` and `write()` write regular files to a temporary location in
 the destination directory and replace the file after a successful close.

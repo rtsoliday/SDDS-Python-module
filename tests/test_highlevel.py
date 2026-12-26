@@ -212,6 +212,19 @@ class TestHighLevel(unittest.TestCase):
         sdds.write(structured, self.path)
         self.assertEqual(sdds.read(self.path).values, {"p": [7, 7, 7]})
 
+    def test_longdouble_on_platforms_without_extended_precision(self):
+        data = sdds.SDDS()
+        data.defineSimpleColumn("x", sdds.SDDS_LONGDOUBLE)
+        data.setColumnValueList("x", [1.25])
+        data.save(self.path)
+        self.assertEqual(sdds.load(self.path).getColumnValueList("x"), [1.25])
+        if (sdds.sddsdata.GetTypeSize(sdds.SDDS_LONGDOUBLE) == 8 and
+                "SDDS_LONGDOUBLE_64BITS" not in os.environ):
+            data.mode = sdds.SDDS_BINARY
+            with self.assertRaisesRegex(ValueError, "SDDS_LONGDOUBLE"):
+                data.save(self.path)
+            self.assertEqual(sdds.load(self.path).mode, sdds.SDDS_ASCII)
+
     def test_fixed_enum_page_values_must_match_header(self):
         data = sdds.SDDS()
         data.defineParameter("p", type=sdds.SDDS_ENUM, fixedValue=1, enum_values={0: "OFF", 1: "ON"})
