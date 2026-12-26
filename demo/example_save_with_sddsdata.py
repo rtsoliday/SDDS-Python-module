@@ -24,14 +24,15 @@ Supported data types:
     - SDDS_DOUBLE
     - SDDS_STRING
     - SDDS_CHARACTER
+    - SDDS_LONGDOUBLE
+    - SDDS_ENUM
 """
 
 import sdds
 try:
     from sdds.sddsdata import *
-except:
+except ModuleNotFoundError:
     from sddsdata import *
-import time
 
 def main():
     fileIndex = 0  # Dataset index for this SDDS file
@@ -53,6 +54,7 @@ def main():
         ("param_double", sdds.SDDS_DOUBLE),
         ("param_string", sdds.SDDS_STRING),
         ("param_character", sdds.SDDS_CHARACTER),
+        ("param_longdouble", sdds.SDDS_LONGDOUBLE),
     ]:
         if DefineSimpleParameter(fileIndex, name, "", dtype) != 1:
             raise ValueError(f"Failed to define parameter {name}.")
@@ -69,6 +71,7 @@ def main():
         ("col_double", sdds.SDDS_DOUBLE),
         ("col_string", sdds.SDDS_STRING),
         ("col_character", sdds.SDDS_CHARACTER),
+        ("col_longdouble", sdds.SDDS_LONGDOUBLE),
     ]:
         if DefineSimpleColumn(fileIndex, name, "", dtype) != 1:
             raise ValueError(f"Failed to define column {name}.")
@@ -85,9 +88,19 @@ def main():
         ("array_double", sdds.SDDS_DOUBLE, 1),
         ("array_string", sdds.SDDS_STRING, 1),
         ("array_character", sdds.SDDS_CHARACTER, 1),
+        ("array_longdouble", sdds.SDDS_LONGDOUBLE, 1),
     ]:
         if DefineSimpleArray(fileIndex, name, "", dtype, dimensions) != 1:
             raise ValueError(f"Failed to define array {name}.")
+
+    # Enum dictionaries belong to the individual fields.
+    mapping = "0:OFF,10:ON,-1:FAULT"
+    if DefineSimpleParameter(fileIndex, "param_enum", "", sdds.SDDS_ENUM, mapping) != 1:
+        raise ValueError("Failed to define enum parameter.")
+    if DefineSimpleColumn(fileIndex, "col_enum", "", sdds.SDDS_ENUM, mapping) != 1:
+        raise ValueError("Failed to define enum column.")
+    if DefineSimpleArray(fileIndex, "array_enum", "", sdds.SDDS_ENUM, 1, mapping) != 1:
+        raise ValueError("Failed to define enum array.")
 
     # Write layout
     if WriteLayout(fileIndex) != 1:
@@ -109,6 +122,8 @@ def main():
         ("param_double", 8.8),
         ("param_string", "Page 1 String"),
         ("param_character", "A"),
+        ("param_longdouble", 1.25),
+        ("param_enum", "ON"),
     ]:
         if SetParameter(fileIndex, name, data) != 1:
             raise ValueError(f"Failed to set parameter {name}.")
@@ -125,6 +140,8 @@ def main():
         ("col_double", [15.3, 16.4]),
         ("col_string", ["String1", "String2"]),
         ("col_character", ["X", "Y"]),
+        ("col_longdouble", [1.5, 2.5]),
+        ("col_enum", [10, "OFF"]),
     ]:
         if SetColumn(fileIndex, name, data) != 1:
             raise ValueError(f"Failed to set column {name}.")
@@ -141,6 +158,8 @@ def main():
         ("array_double", [22.4, 23.5, 24.6], [3]),
         ("array_string", ["Array1", "Array2", "Array3"], [3]),
         ("array_character", ["M", "N", "O"], [3]),
+        ("array_longdouble", [1.25, 2.25, 3.25], [3]),
+        ("array_enum", [10, 0, -1], [3]),
     ]:
         if SetArray(fileIndex, name, data, dims) != 1:
             raise ValueError(f"Failed to set array {name}.")
@@ -165,6 +184,8 @@ def main():
         ("param_double", 80.8),
         ("param_string", "Page 2 String"),
         ("param_character", "B"),
+        ("param_longdouble", -2.5),
+        ("param_enum", -1),
     ]:
         if SetParameter(fileIndex, name, data) != 1:
             raise ValueError(f"Failed to set parameter {name}.")
@@ -181,6 +202,8 @@ def main():
         ("col_double", [35.3, 36.4]),
         ("col_string", ["String3", "String4"]),
         ("col_character", ["Z", "W"]),
+        ("col_longdouble", [3.5, 4.5]),
+        ("col_enum", ["FAULT", 10]),
     ]:
         if SetColumn(fileIndex, name, data) != 1:
             raise ValueError(f"Failed to set column {name}.")
@@ -197,13 +220,15 @@ def main():
         ("array_double", [122.4, 123.5, 124.6], [3]),
         ("array_string", ["Array4", "Array5", "Array6"], [3]),
         ("array_character", ["P", "Q", "R"], [3]),
+        ("array_longdouble", [4.25, 5.25, 6.25], [3]),
+        ("array_enum", ["OFF", "FAULT", "ON"], [3]),
     ]:
         if SetArray(fileIndex, name, data, dims) != 1:
             raise ValueError(f"Failed to set array {name}.")
 
     # Write page
     if WritePage(fileIndex) != 1:
-        raise ValueError("Failed to write page 1.")
+        raise ValueError("Failed to write page 2.")
 
     # Terminate SDDS dataset
     if Terminate(fileIndex) != 1:

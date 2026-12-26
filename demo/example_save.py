@@ -24,6 +24,8 @@ Supported data types:
     - SDDS_DOUBLE
     - SDDS_STRING
     - SDDS_CHARACTER
+    - SDDS_LONGDOUBLE
+    - SDDS_ENUM
 """
 
 import sdds
@@ -41,6 +43,8 @@ def main():
         "Includes parameters, columns, and arrays for every supported datatype."
     )
     
+    states = {0: 'OFF', 10: 'ON', -1: 'FAULT'}
+
     # Define parameters for all supported SDDS data types
     sdds_obj.defineSimpleParameter("param_short",  sdds.SDDS_SHORT)
     sdds_obj.defineSimpleParameter("param_ushort", sdds.SDDS_USHORT)
@@ -52,6 +56,8 @@ def main():
     sdds_obj.defineSimpleParameter("param_double", sdds.SDDS_DOUBLE)
     sdds_obj.defineSimpleParameter("param_string", sdds.SDDS_STRING)
     sdds_obj.defineSimpleParameter("param_character", sdds.SDDS_CHARACTER)
+    sdds_obj.defineSimpleParameter("param_longdouble", sdds.SDDS_LONGDOUBLE)
+    sdds_obj.defineSimpleParameter("param_enum", sdds.SDDS_ENUM, enum_values=states)
     
     # Define columns for all supported SDDS data types
     sdds_obj.defineSimpleColumn("col_short", sdds.SDDS_SHORT)
@@ -64,6 +70,8 @@ def main():
     sdds_obj.defineSimpleColumn("col_double", sdds.SDDS_DOUBLE)
     sdds_obj.defineSimpleColumn("col_string", sdds.SDDS_STRING)
     sdds_obj.defineSimpleColumn("col_character", sdds.SDDS_CHARACTER)
+    sdds_obj.defineSimpleColumn("col_longdouble", sdds.SDDS_LONGDOUBLE)
+    sdds_obj.defineSimpleColumn("col_enum", sdds.SDDS_ENUM, enum_values=states)
     
     # Define arrays for all supported SDDS data types
     # The third parameter specifies the dimensionality of the array
@@ -77,6 +85,8 @@ def main():
     sdds_obj.defineSimpleArray("array_double", sdds.SDDS_DOUBLE, 1)
     sdds_obj.defineSimpleArray("array_string", sdds.SDDS_STRING, 1)
     sdds_obj.defineSimpleArray("array_character", sdds.SDDS_CHARACTER, 1)
+    sdds_obj.defineSimpleArray("array_longdouble", sdds.SDDS_LONGDOUBLE, 1)
+    sdds_obj.defineSimpleArray("array_enum", sdds.SDDS_ENUM, 1, enum_values=states)
     
     # -------------------------
     # Populate Page 1 with Data
@@ -93,6 +103,8 @@ def main():
     sdds_obj.setParameterValue("param_double", 8.8, page=1)
     sdds_obj.setParameterValue("param_string", "Page 1 String", page=1)
     sdds_obj.setParameterValue("param_character", "A", page=1)
+    sdds_obj.setParameterValue("param_longdouble", 1.25, page=1)
+    sdds_obj.setParameterValue("param_enum", "ON", page=1)
     
     # Define column data for Page 1
     columns_page1 = {
@@ -106,6 +118,8 @@ def main():
         "col_double": [15.3, 16.4],
         "col_string": ["String1", "String2"],
         "col_character": ["X", "Y"],
+        "col_longdouble": [1.5, 2.5],
+        "col_enum": [10, "OFF"],
     }
     
     # Populate column data for Page 1
@@ -123,6 +137,8 @@ def main():
         "array_double": [22.4, 23.5, 24.6],
         "array_string": ["Array1", "Array2", "Array3"],
         "array_character": ["M", "N", "O"],
+        "array_longdouble": [1.25, 2.25, 3.25],
+        "array_enum": [10, 0, -1],
     }
     
     # Populate one-dimensional array data for Page 1
@@ -153,6 +169,8 @@ def main():
     sdds_obj.setParameterValue("param_double", 80.8, page=2)
     sdds_obj.setParameterValue("param_string", "Page 2 String", page=2)
     sdds_obj.setParameterValue("param_character", "B", page=2)
+    sdds_obj.setParameterValue("param_longdouble", -2.5, page=2)
+    sdds_obj.setParameterValue("param_enum", -1, page=2)
     
     # Define column data for Page 2
     columns_page2 = {
@@ -166,6 +184,8 @@ def main():
         "col_double": [35.3, 36.4],
         "col_string": ["String3", "String4"],
         "col_character": ["Z", "W"],
+        "col_longdouble": [3.5, 4.5],
+        "col_enum": ["FAULT", 10],
     }
     
     # Populate column data for Page 2
@@ -183,6 +203,8 @@ def main():
         "array_double": [122.4, 123.5, 124.6],
         "array_string": ["Array4", "Array5", "Array6"],
         "array_character": ["P", "Q", "R"],
+        "array_longdouble": [4.25, 5.25, 6.25],
+        "array_enum": ["OFF", "FAULT", "ON"],
     }
     
     # Populate one-dimensional array data for Page 2
@@ -205,7 +227,7 @@ def main():
     # Save all the defined data into the specified SDDS file
     sdds_obj.save(output_file)
 
-    # Opitonally delete the SDDS object
+    # Optionally delete the SDDS object
     del sdds_obj
 
 if __name__ == "__main__":

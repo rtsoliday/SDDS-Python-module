@@ -5,15 +5,15 @@ The `sdds` Python module provides a high-level interface for creating, manipulat
 ## Features
 
 - **Read and Write** SDDS files in ASCII and binary formats.
-- Support for all SDDS data types: parameters, arrays, and columns.
+- Support for parameters, arrays, and columns, including SDDS6 enums.
 - Define and manipulate data with ease.
 - Multi-page data handling for advanced use cases.
 - Includes mostly compatible read() and write() functions similar to the PyLHC sdds module. Unlike the PyLHC version, this module works with multi-page SDDS files and with column data.
 
 ## Requirements
 
-- Python 3.8 or higher
-- An SDDS-compatible environment with the necessary C library dependencies (already integrated into this module).
+- Use standard CPython with the GIL enabled. The Windows x64 package supports 3.8 through 3.14. Linux and macOS packages are built separately for each Python minor version.
+- Version 6.0.0 requires the SDDS 6 native library. Rebuild the extension and library together when upgrading from 5.x. The Windows package includes the SDDS DLLs and the OpenMP runtime.
 
 ## Installation
 
@@ -28,6 +28,56 @@ conda install soliday::sdds
 ```
 
 ## Usage
+
+### SDDS6 enums
+
+Each enum field has its own dictionary of signed 32-bit codes and unique UTF-8 labels.
+Pass a Python dictionary or an SDDS mapping string such as `"0:OFF,10:ON,-1:FAULT"`
+as `enum_values`. Use integer codes or exact labels for data and a decimal code for
+a fixed parameter. The reader returns integer codes.
+
+```python
+import sdds
+
+states = {0: "OFF", 10: "ON", -1: "FAULT"}
+data = sdds.SDDS()
+data.mode = sdds.SDDS_BINARY
+data.defineParameter("target", type=sdds.SDDS_ENUM, fixedValue=10, enum_values=states)
+data.defineSimpleParameter("mode", sdds.SDDS_ENUM, "0:Manual,1:Auto")
+data.defineSimpleArray("channels", sdds.SDDS_ENUM, 1, enum_values=states)
+data.defineSimpleColumn("state", sdds.SDDS_ENUM, enum_values=states)
+data.setParameterValue("mode", "Auto")
+data.setArrayValueList("channels", ["ON", 0], [2])
+data.setColumnValueList("state", [10, "FAULT", 0])
+data.save("states.sdds")
+
+result = sdds.load("states.sdds")
+labels = result.getColumnEnumValues("state")
+print([labels[code] for code in result.getColumnValueList("state")])
+# ['ON', 'FAULT', 'OFF']
+
+structured = sdds.read("states.sdds")
+assert sdds.parse_enum_values(structured.definitions["channels"].enum_values) == states
+sdds.write(structured, "copy.sdds")
+```
+
+`getParameterEnumValues`, `getArrayEnumValues`, and `getColumnEnumValues` return
+a dictionary for enums and `None` for other types. The low-level `sddsdata.Define*`
+functions accept the mapping string as a final argument. The corresponding
+`Get*Definition` lists have one extra item at the end for enums only.
+Unknown labels, unmapped codes and duplicate labels or codes are errors. Enum
+fields do not accept format strings or nonzero field lengths.
+
+The writer chooses SDDS6 when the layout contains an enum. For older readers,
+convert enums explicitly with `sddscast` or use primitive fields. Files without
+enums retain the toolkit's usual minimum format version. The toolkit writes
+`.xz` and `.lzma` files in binary mode. On Windows, use ASCII for
+`SDDS_LONGDOUBLE` because the native 80-bit binary format is unavailable.
+
+`loadSparse(path, interval, offset)` samples rows in **each** page starting at
+the zero-based offset. `loadLastRows(path, count)` reads the last rows of each
+page. Use `load` when different field kinds share a name, since `read` uses
+a single dictionary keyed by name.
 
 ### Creating an SDDS File
 
@@ -46,10 +96,10 @@ def main():
     # Set the description of the SDDS file with a brief text and detailed contents
     sdds_obj.setDescription(
         "Example output file for demonstration purposes",
-        "Includes parameters, columns, and arrays for every supported datatype."
+        "Includes parameters, columns, and arrays with primitive types."
     )
     
-    # Define parameters for all supported SDDS data types
+    # Define parameters
     sdds_obj.defineSimpleParameter("param_short",  sdds.SDDS_SHORT)
     sdds_obj.defineSimpleParameter("param_ushort", sdds.SDDS_USHORT)
     sdds_obj.defineSimpleParameter("param_long", sdds.SDDS_LONG)
@@ -61,7 +111,7 @@ def main():
     sdds_obj.defineSimpleParameter("param_string", sdds.SDDS_STRING)
     sdds_obj.defineSimpleParameter("param_character", sdds.SDDS_CHARACTER)
     
-    # Define columns for all supported SDDS data types
+    # Define columns
     sdds_obj.defineSimpleColumn("col_short", sdds.SDDS_SHORT)
     sdds_obj.defineSimpleColumn("col_ushort", sdds.SDDS_USHORT)
     sdds_obj.defineSimpleColumn("col_long", sdds.SDDS_LONG)
@@ -73,7 +123,7 @@ def main():
     sdds_obj.defineSimpleColumn("col_string", sdds.SDDS_STRING)
     sdds_obj.defineSimpleColumn("col_character", sdds.SDDS_CHARACTER)
     
-    # Define arrays for all supported SDDS data types
+    # Define arrays
     # The third parameter specifies the dimensionality of the array
     sdds_obj.defineSimpleArray("array_short", sdds.SDDS_SHORT, 1)
     sdds_obj.defineSimpleArray("array_ushort", sdds.SDDS_USHORT, 1)
@@ -213,7 +263,7 @@ def main():
     # Save all the defined data into the specified SDDS file
     sdds_obj.save(output_file)
 
-    # Opitonally delete the SDDS object
+    # Optionally delete the SDDS object
     del sdds_obj
 
 if __name__ == "__main__":
@@ -316,12 +366,32 @@ def main():
             value = sdds_obj.columnData[i][page]
             print(f"  Column '{name}': {value}")
 
-    # Opitonally delete the SDDS object
+    # Optionally delete the SDDS object
     del sdds_obj
 
 if __name__ == "__main__":
     main()
 ```
+
+## Building and testing
+
+Place the [SDDS toolkit](https://github.com/rtsoliday/SDDS) alongside this checkout.
+On Windows, also provide the sibling GSL checkout, MSVC x64 tools, Cygwin, GNU Make
+and the CPython installations under `C:\Python38` through `C:\Python314`.
+Run `make sdds` to build the native libraries and extensions. On Linux and
+macOS, select the interpreter explicitly, for example with
+`make PYTHON=/path/to/python3.12 sdds`. Repeat for each desired Python version.
+
+Run `python PyPI/build.py` to create a platform wheel under `PyPI/src/dist`
+or `python Anaconda/build.py` to stage the Conda recipe. Use the interpreter
+selected for the native build on Unix. The separate `PYPI_PYTHON` environment
+variable selects the interpreter running the `build` and `wheel` tools.
+For Conda, run `conda-build src --package-format=.conda` from `Anaconda`.
+
+Install the wheel in a test environment and run
+`python -m unittest discover -s tests -v` from the repository root.
+The tests use the sibling toolkit's SDDS6 fixtures when available.
+Set `SDDS_ROOT` to use another toolkit checkout.
 
 ## Documentation
 

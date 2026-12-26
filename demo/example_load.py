@@ -59,6 +59,8 @@ def main():
                 print(f", Units: {units}", end="")
             if description:
                 print(f", Description: {description}", end="")
+            if definition[4] == sdds.SDDS_ENUM:
+                print(f", Enum values: {sdds_obj.getParameterEnumValues(name)}", end="")
             print("")  # Newline for readability
     
     # Check and print array definitions if any are present
@@ -76,6 +78,8 @@ def main():
                 print(f", Units: {units}", end="")
             if description:
                 print(f", Description: {description}", end="")
+            if definition[5] == sdds.SDDS_ENUM:
+                print(f", Enum values: {sdds_obj.getArrayEnumValues(name)}", end="")
             print("")  # Newline for readability
     
     # Check and print column definitions if any are present
@@ -92,6 +96,8 @@ def main():
                 print(f", Units: {units}", end="")
             if description:
                 print(f", Description: {description}", end="")
+            if definition[4] == sdds.SDDS_ENUM:
+                print(f", Enum values: {sdds_obj.getColumnEnumValues(name)}", end="")
             print("")  # Newline for readability
     
     # Iterate through each loaded page and display parameter, array, and column data
@@ -113,7 +119,7 @@ def main():
             value = sdds_obj.columnData[i][page]
             print(f"  Column '{name}': {value}")
 
-    # Opitonally delete the SDDS object
+    # Optionally delete the SDDS object
     del sdds_obj
     
 if __name__ == "__main__":

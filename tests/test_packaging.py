@@ -1,0 +1,95 @@
+"""Check native package selection without compiling or installing an extension."""
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("packaging_common", ROOT / "packaging_common.py")
+build = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build)
+
+
+class PackagingTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "module"
+        self.stage = self.root / "stage"
+        (self.root / "sdds").mkdir(parents=True)
+        for name in ("README.md", "LICENSE", "sdds/sdds.py"):
+            (self.root / name).touch()
+        root_patch = patch.object(build, "ROOT", self.root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+
+    @patch("platform.system", return_value="Windows")
+    def test_windows_requires_all_advertised_extensions_and_openmp(self, _system):
+        binaries = self.root / "bin/Windows-x86_64"
+        toolkit = self.root.parent / "SDDS/bin/Windows-x86_64"
+        redist = self.root / "redist/x64/Microsoft.VC143.OpenMP"
+        for folder in (binaries, toolkit, redist):
+            folder.mkdir(parents=True)
+        for name in build.WINDOWS_DLLS:
+            (toolkit / name).touch()
+        (redist / "vcomp140.dll").write_bytes(b"runtime")
+        # Leave a gap and include an unrelated build from another interpreter.
+        for minor in range(8, 16):
+            if minor != 10:
+                (binaries / f"sddsdata{minor}.dll").touch()
+        with self.assertRaisesRegex(FileNotFoundError, "sddsdata10.dll"):
+            build.stage_package(self.stage)
+        (binaries / "sddsdata10.dll").write_bytes(b"3.10")
+        with patch.dict("os.environ", VCToolsRedistDir=str(self.root / "redist")):
+            files = build.stage_package(self.stage)
+        self.assertEqual(build.python_requires(), ">=3.8,<3.15")
+        self.assertCountEqual([f for f in files if f.endswith(".pyd")],
+                              [f"sddsdata{minor}.pyd" for minor in range(8, 15)])
+        self.assertIn("vcomp140.dll", files)
+        self.assertEqual((self.stage / "sdds/vcomp140.dll").read_bytes(), b"runtime")
+        self.assertEqual((self.stage / "sdds/sddsdata10.pyd").read_bytes(), b"3.10")
+
+    def test_unix_requires_the_build_interpreter_abi(self):
+        for system, arch in (("Linux", "x86_64"), ("Darwin", "x86_64"), ("Darwin", "arm64")):
+            with self.subTest(system=system, arch=arch), patch("platform.system", return_value=system), \
+                    patch("platform.machine", return_value=arch), patch("sys.version_info", (3, 12)), \
+                    patch("sysconfig.get_config_var", return_value=None):
+                lib = self.root / f"lib/{system}-{arch}"
+                lib.mkdir(parents=True)
+                (lib / "libsddsdata.so").touch()
+                (lib / "libsddsdata-3.11.so").touch()
+                with self.assertRaisesRegex(FileNotFoundError, "libsddsdata-3.12.so"):
+                    build.stage_package(self.stage)
+                (lib / "libsddsdata-3.12.so").write_bytes(b"3.12")
+                self.assertEqual(build.stage_package(self.stage), ["sddsdata.so"])
+                self.assertEqual(build.python_requires(), ">=3.12,<3.13")
+                self.assertEqual((self.stage / "sdds/sddsdata.so").read_bytes(), b"3.12")
+
+    def test_conda_and_wheel_export_the_same_api(self):
+        self.assertEqual((ROOT / "Anaconda/src/sdds/__init__.py").read_bytes(),
+                         (ROOT / "PyPI/src/sdds/__init__.py").read_bytes())
+
+    @patch("subprocess.run")
+    @patch("subprocess.check_output")
+    def test_gsl_requires_matching_soname(self, query, run):
+        self.stage.mkdir()
+        ext = self.stage / "sddsdata.so"
+        ext.touch()
+        (self.root / "libgsl.so.23").touch()
+        (self.root / "libgslcblas.so.0").touch()
+        query.side_effect = ["/lib64/libgsl.so.23\n", "libgsl.so.27\n"]
+        with self.assertRaisesRegex(FileNotFoundError, "libgsl.so.23"):
+            build.bundle_linux_gsl(self.stage, [self.root])
+        run.assert_any_call(["patchelf", "--replace-needed", "/lib64/libgsl.so.23",
+                             "libgsl.so.23", ext], check=True)
+        self.assertFalse((self.stage / "libgsl.so.23").exists())
+        query.side_effect = ["libgsl.so.23\nlibc.so.6\n", "libgsl.so.23\n",
+                             "libgslcblas.so.0\n", "libgslcblas.so.0\n", "libm.so.6\n"]
+        self.assertEqual(build.bundle_linux_gsl(self.stage, [self.root]),
+                         ["libgsl.so.23", "libgslcblas.so.0"])
+
+
+if __name__ == "__main__":
+    unittest.main()

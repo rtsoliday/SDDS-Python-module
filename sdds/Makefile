@@ -7,7 +7,16 @@ endif
 ENABLE_OPENMP ?= 1
 BUNDLE_OPENMP ?= 1
 include ../Makefile.rules
-PYTHON_SHARED_LIBRARY = sddsdata$(PY)
+ifeq ($(OS),Windows)
+  ifeq ($(filter clean distclean,$(MAKECMDGOALS)),)
+    ifneq ($(PYTHON_VERSION),3.$(PY))
+      $(error Building sddsdata$(PY) requires Python 3.$(PY), found $(PYTHON_VERSION) using $(PYTHON))
+    endif
+  endif
+  PYTHON_SHARED_LIBRARY = sddsdata$(PY)
+else
+  PYTHON_SHARED_LIBRARY = sddsdata-$(PYTHON_VERSION)
+endif
 
 LIBRARY_SRC = sddsdatamodule.c
 
@@ -40,3 +49,8 @@ LIBRARY_SYS_LIBS += -fopenmp
 endif
 include ../Makefile.build
 $(BUILD_GENERATED): | $(OBJ_DIR)
+ifneq ($(OS),Windows)
+# Unix embeds the toolkit archives in the extension. Relink after a toolkit rebuild.
+SDDS_ARCHIVES = $(patsubst -l%,$(SDDS_REPO)/lib/$(OS)-$(ARCH)/lib%.a,$(LIBRARY_LIBS_SDDS))
+$(PYTHON_SHARED_LIBRARY): $(SDDS_ARCHIVES) $(LIBRARY_DEPS)
+endif

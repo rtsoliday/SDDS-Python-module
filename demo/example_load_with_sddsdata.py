@@ -24,7 +24,7 @@ Usage:
 import sdds
 try:
     from sdds.sddsdata import *
-except:
+except ModuleNotFoundError:
     from sddsdata import *
     
 def main():
@@ -61,6 +61,8 @@ def main():
                 print(f", Units: {definition[1]}", end="")
             if definition[2]:
                 print(f", Description: {definition[2]}", end="")
+            if definition[4] == sdds.SDDS_ENUM:
+                print(f", Enum values: {ParseEnumValues(definition[-1])}", end="")
             print("")
 
     # Print array definitions
@@ -75,6 +77,8 @@ def main():
                 print(f", Units: {definition[1]}", end="")
             if definition[2]:
                 print(f", Description: {definition[2]}", end="")
+            if definition[5] == sdds.SDDS_ENUM:
+                print(f", Enum values: {ParseEnumValues(definition[-1])}", end="")
             print("")
 
     # Print column definitions
@@ -89,6 +93,8 @@ def main():
                 print(f", Units: {definition[1]}", end="")
             if definition[2]:
                 print(f", Description: {definition[2]}", end="")
+            if definition[4] == sdds.SDDS_ENUM:
+                print(f", Enum values: {ParseEnumValues(definition[-1])}", end="")
             print("")
 
     # Read pages and display parameter, array, and column data
@@ -113,6 +119,11 @@ def main():
             print(f"  Column '{name}': {data}")
 
         page = ReadPage(fileIndex)
+
+    if page == 0:
+        errors = "".join(GetErrorMessages())
+        Terminate(fileIndex)
+        raise ValueError(errors)
 
     # Terminate the SDDS dataset
     if Terminate(fileIndex) != 1:

@@ -7,29 +7,34 @@ source:
 
 build:
   number: 0
+  # Windows stages prebuilt binaries and has no separate build environment.
+  merge_build_host: true  # [win]
+  skip: true  # [osx and x86_64 and py>=314]
   script:
-    - "{{ PYTHON }} -m pip install . --no-deps -vv"
+    - "{{ PYTHON }} -m pip install . --no-deps --no-build-isolation -vv"
     - "patchelf --set-rpath '$ORIGIN/../../..' ${SP_DIR}/sdds/sddsdata.so"  # [linux]
-    - "patchelf --replace-needed /lib64/libgsl.so.23 libgsl.so.27 ${SP_DIR}/sdds/sddsdata.so || true"  # [linux]
-    - "patchelf --replace-needed libgsl.so.23 libgsl.so.27 ${SP_DIR}/sdds/sddsdata.so || true"  # [linux]
-    - "patchelf --replace-needed /lib64/libgslcblas.so.0 libgslcblas.so.0 ${SP_DIR}/sdds/sddsdata.so || true"  # [linux]
 
 requirements:
   host:
-    - python {{ python }}
+    - python {{ python }}.*
     - pip
-    - gsl
+    - setuptools
+    - wheel
+    - gsl  # [not win]
     - patchelf  # [linux]
   run:
-    - python >=3.8,<3.15
-    - gsl >=2.7,<3
-    - xz
-    - zlib
-    <LIBGCC>
+    - python {{ python }}.*
+    - {{ pin_compatible('gsl', max_pin='x.x') }}  # [not win]
+    - xz  # [not win]
+    - zlib  # [not win]
+    - libgcc  # [linux]
 
 test:
   imports:
     - sdds
+  commands:
+    - >-
+      python -c "import sdds; assert sdds.parse_enum_values('-1:OFF') == {-1: 'OFF'}"
 
 about:
   home: https://www.aps.anl.gov/Accelerator-Operations-Physics/Software

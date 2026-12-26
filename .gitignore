@@ -1,0 +1,19 @@
+# Native build products
+/bin/
+/lib/
+/sdds/O.*/
+__pycache__/
+
+# PyPI output and generated Conda recipe files
+/PyPI/src/dist/
+/Anaconda/src/LICENSE
+/Anaconda/src/README.md
+/Anaconda/src/conda_build_config.yaml
+/Anaconda/src/meta.yaml
+/Anaconda/src/setup.py
+/Anaconda/src/sdds/sdds.py
+/Anaconda/src/sdds/*.pyd
+/Anaconda/src/sdds/*.dll
+/Anaconda/src/sdds/*.so
+/Anaconda/src/sdds/libomp.dylib
+/Anaconda/src/sdds/LICENSE.libomp.txt

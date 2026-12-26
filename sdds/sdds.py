@@ -10,36 +10,84 @@ Dependencies:
 """
 
 import importlib
+import importlib.util
 import os
+import re
 import sys
+from contextlib import contextmanager
+from dataclasses import dataclass
+from math import prod
+from operator import index
+from pathlib import Path
+from typing import Any, Mapping, Optional, Union
 
-if sys.platform.startswith("win") and hasattr(os, "add_dll_directory"):
-    os.add_dll_directory(os.path.dirname(__file__))
 
 def _load_sddsdata_module():
-    try:
-        from . import sddsdata as module
-        return module
-    except Exception:
-        if sys.platform.startswith("win"):
-            versioned_name = f"sddsdata{sys.version_info.minor}"
-            try:
-                return importlib.import_module(f".{versioned_name}", __package__)
-            except Exception:
-                try:
-                    return importlib.import_module(versioned_name)
-                except Exception:
-                    pass
-        try:
-            import sddsdata as module
+    name = f"{__package__}.sddsdata" if __package__ else "sddsdata"
+    if sys.platform == "win32":
+        import sysconfig
+
+        package_dir = Path(__file__).resolve().parent
+        if sys.implementation.name != "cpython" or sysconfig.get_config_var("Py_GIL_DISABLED"):
+            raise ImportError("The Windows SDDS extension requires standard CPython with the GIL.")
+        if any(package_dir.glob("sddsdata[0-9]*.pyd")):
+            # The files are ABI-specific, but all export PyInit_sddsdata.
+            binary = package_dir / f"sddsdata{sys.version_info.minor}.pyd"
+            if not binary.is_file():
+                raise ImportError(f"No SDDS extension for Python {sys.version_info.major}.{sys.version_info.minor} ({binary.name}).")
+            spec = importlib.util.spec_from_file_location(name, binary)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            sys.modules[name] = module
             return module
-        except Exception as second_error:
-            raise ImportError("Unable to load SDDS binary module") from second_error
+    return importlib.import_module(name)
+
+
+if sys.platform == "win32":
+    # Keep the directory registered for the lifetime of the extension.
+    _dll_directory = os.add_dll_directory(str(Path(__file__).resolve().parent))
 
 sddsdata = _load_sddsdata_module()
-import time
-from dataclasses import dataclass
-from typing import Optional, Any
+if not hasattr(sddsdata, "ParseEnumValues"):
+    raise ImportError("Rebuild the sddsdata extension with the SDDS 6 headers and libraries.")
+
+
+def parse_enum_values(enum_values):
+    """Return the ordered code-to-label dictionary for an SDDS enum_values string."""
+    return sddsdata.ParseEnumValues(enum_values)
+
+
+_label_escapes = str.maketrans({
+    "\\": r"\\", ",": r"\,", ":": r"\:", '"': r'\"',
+    "\n": r"\n", "\r": r"\r", "\t": r"\t",
+})
+
+
+def _enum_metadata(datatype, enum_values, format_string, field_length=0):
+    """Append the logical dictionary only to enum definitions, preserving legacy lists."""
+    if datatype != SDDS.SDDS_ENUM:
+        if enum_values is not None:
+            raise ValueError("Only SDDS_ENUM fields can have enum_values.")
+        return []
+    if format_string or field_length:
+        raise ValueError("SDDS_ENUM fields cannot have a format string or field length.")
+    if isinstance(enum_values, Mapping):
+        pairs = []
+        for code, label in enum_values.items():
+            if not isinstance(code, int) or not isinstance(label, str):
+                raise TypeError("enum_values must map integer codes to string labels.")
+            pairs.append(f"{code}:{label.translate(_label_escapes)}")
+        enum_values = ",".join(pairs)
+    if not isinstance(enum_values, str) or not enum_values:
+        raise ValueError("SDDS_ENUM requires a nonempty enum_values mapping.")
+    parse_enum_values(enum_values)
+    return [enum_values]
+
+
+def _sdds_error(message):
+    details = "".join(sddsdata.GetErrorMessages()).strip()
+    sddsdata.ClearErrors()
+    return ValueError(f"{message}\n{details}" if details else message)
 
 
 class SDDS:
@@ -95,7 +143,8 @@ class SDDS:
     SDDS_UINT16 = 9
     SDDS_STRING = 10
     SDDS_CHARACTER = 11
-    SDDS_NUM_TYPES = 11
+    SDDS_ENUM = 12
+    SDDS_NUM_TYPES = 12
 
     # Class constants for modes
     SDDS_BINARY = 1
@@ -125,7 +174,7 @@ class SDDS:
                     break
             else:
                 raise ValueError("All SDDS indices are in use. Cannot create a new SDDS object.")
-        elif 0 <= index <= self._max_index:
+        elif isinstance(index, int) and 0 <= index <= self._max_index:
             if index in self._used_indices:
                 raise ValueError(f"Index {index} is already in use.")
             self.index = index
@@ -154,385 +203,141 @@ class SDDS:
         """
         if hasattr(self, 'index') and self.index in self._used_indices:
             self._used_indices.remove(self.index)
-            
-    def load(self, input):
-        """
-        Loads an SDDS file into the SDDS object.
 
-        Args:
-            input (str): The input SDDS filename to load.
-
-        Raises:
-            Exception: If unable to read the SDDS data.
-
-        This method reads the SDDS file specified by `input`, and populates the object's data structures
-        with the parameters, arrays, columns, and their respective data.
-        """
+    @contextmanager
+    def _dataset(self, initialize, *args):
+        """Close every initialized dataset, including on conversion and page errors."""
+        sddsdata.ClearErrors()
+        if initialize(self.index, *args) != 1:
+            raise _sdds_error(f"Failed to open SDDS file {args[-1]!r}.")
         try:
-            # Open SDDS file
-            if sddsdata.InitializeInput(self.index, input) != 1:
-                time.sleep(1)
-                if sddsdata.InitializeInput(self.index, input) != 1:
-                    raise ValueError("Failed to initialize SDDS input.")
-
-            # Get data storage mode (SDDS_ASCII or SDDS_BINARY)
-            self.mode = sddsdata.GetMode(self.index)
-
-            # Get description text and contents
-            self.description = sddsdata.GetDescription(self.index)
-
-            # Get parameter names
-            self.parameterName = sddsdata.GetParameterNames(self.index)
-            numberOfParameters = len(self.parameterName)
-
-            # Get array names
-            self.arrayName = sddsdata.GetArrayNames(self.index)
-            numberOfArrays = len(self.arrayName)
-
-            # Get column names
-            self.columnName = sddsdata.GetColumnNames(self.index)
-            numberOfColumns = len(self.columnName)
-
-            # Get parameter definitions
-            self.parameterDefinition = [sddsdata.GetParameterDefinition(self.index, name) for name in self.parameterName]
-
-            # Get array definitions
-            self.arrayDefinition = [sddsdata.GetArrayDefinition(self.index, name) for name in self.arrayName]
-
-            # Get column definitions
-            self.columnDefinition = [sddsdata.GetColumnDefinition(self.index, name) for name in self.columnName]
-
-            # Initialize parameter, array, and column data
-            self.parameterData = [[] for _ in range(numberOfParameters)]
-            self.arrayData = [[] for _ in range(numberOfArrays)]
-            self.columnData = [[] for _ in range(numberOfColumns)]
-            self.arrayDimensions = [[] for _ in range(numberOfArrays)]
-
-            # Read in SDDS data
-            page = sddsdata.ReadPage(self.index)
-            if page != 1:
-                raise Exception("Unable to read SDDS data for the first page")
-            while page > 0:
-                self.loaded_pages += 1
-                for i in range(numberOfParameters):
-                    self.parameterData[i].append(sddsdata.GetParameter(self.index, i))
-                for i in range(numberOfArrays):
-                    self.arrayData[i].append(sddsdata.GetArray(self.index, i))
-                    self.arrayDimensions[i].append(sddsdata.GetArrayDimensions(self.index, i))
-                rows = sddsdata.RowCount(self.index)
-                if rows > 0:
-                    for i in range(numberOfColumns):
-                        self.columnData[i].append(sddsdata.GetColumn(self.index, i))
-                else:
-                    for i in range(numberOfColumns):
-                        self.columnData[i].append([])
-                page = sddsdata.ReadPage(self.index)
-
-            # Close SDDS file
-            if sddsdata.Terminate(self.index) != 1:
-                raise ValueError("Failed to terminate SDDS input.")
-
-        except:
-            sddsdata.PrintErrors(self.SDDS_VERBOSE_PrintErrors)
+            yield
+        except BaseException:
+            sddsdata.Terminate(self.index)
             raise
+        else:
+            if sddsdata.Terminate(self.index) != 1:
+                raise _sdds_error(f"Failed to close SDDS file {args[-1]!r}.")
+
+    def load(self, input):
+        """Load all pages from an SDDS file."""
+        self._load(input, sddsdata.ReadPage)
 
     def loadSparse(self, input, interval, offset):
-        """
-        Loads an SDDS file into the SDDS object with sparse data reading.
-
-        Args:
-            input (str): The input SDDS filename to load.
-            interval (int): Interval between pages to read.
-            offset (int): Offset to start reading from.
-
-        Raises:
-            Exception: If unable to read the SDDS data.
-
-        This method reads every `interval` pages from the SDDS file, starting from the page at `offset`.
-        """
-        try:
-            # Open SDDS file
-            if sddsdata.InitializeInput(self.index, input) != 1:
-                time.sleep(1)
-                if sddsdata.InitializeInput(self.index, input) != 1:
-                    raise ValueError("Failed to initialize SDDS input.")
-
-            # Get data storage mode (SDDS_ASCII or SDDS_BINARY)
-            self.mode = sddsdata.GetMode(self.index)
-
-            # Get description text and contents
-            self.description = sddsdata.GetDescription(self.index)
-
-            # Get parameter names
-            self.parameterName = sddsdata.GetParameterNames(self.index)
-            numberOfParameters = len(self.parameterName)
-
-            # Get array names
-            self.arrayName = sddsdata.GetArrayNames(self.index)
-            numberOfArrays = len(self.arrayName)
-
-            # Get column names
-            self.columnName = sddsdata.GetColumnNames(self.index)
-            numberOfColumns = len(self.columnName)
-
-            # Get parameter definitions
-            self.parameterDefinition = [sddsdata.GetParameterDefinition(self.index, name) for name in self.parameterName]
-
-            # Get array definitions
-            self.arrayDefinition = [sddsdata.GetArrayDefinition(self.index, name) for name in self.arrayName]
-
-            # Get column definitions
-            self.columnDefinition = [sddsdata.GetColumnDefinition(self.index, name) for name in self.columnName]
-
-            # Initialize parameter, array, and column data
-            self.parameterData = [[] for _ in range(numberOfParameters)]
-            self.arrayData = [[] for _ in range(numberOfArrays)]
-            self.columnData = [[] for _ in range(numberOfColumns)]
-            self.arrayDimensions = [[] for _ in range(numberOfArrays)]
-
-            # Read in SDDS data sparsely
-            page = sddsdata.ReadPageSparse(self.index, interval, offset)
-            if page != 1:
-                raise Exception("Unable to read SDDS data for the first page")
-            while page > 0:
-                for i in range(numberOfParameters):
-                    self.parameterData[i].append(sddsdata.GetParameter(self.index, i))
-                for i in range(numberOfArrays):
-                    self.arrayData[i].append(sddsdata.GetArray(self.index, i))
-                    self.arrayDimensions[i].append(sddsdata.GetArrayDimensions(self.index, i))
-                rows = sddsdata.RowCount(self.index)
-                if rows > 0:
-                    for i in range(numberOfColumns):
-                        self.columnData[i].append(sddsdata.GetColumn(self.index, i))
-                else:
-                    for i in range(numberOfColumns):
-                        self.columnData[i].append([])
-                page = sddsdata.ReadPageSparse(self.index, interval, offset)
-
-            # Close SDDS file
-            if sddsdata.Terminate(self.index) != 1:
-                raise ValueError("Failed to terminate SDDS input.")
-
-        except:
-            sddsdata.PrintErrors(self.SDDS_VERBOSE_PrintErrors)
-            raise
+        """Read every interval-th row of each page, starting at zero-based offset."""
+        if interval < 1 or offset < 0:
+            raise ValueError("interval must be positive and offset must be nonnegative.")
+        self._load(input, sddsdata.ReadPageSparse, interval, offset)
 
     def loadLastRows(self, input, lastrows):
-        """
-        Loads an SDDS file into the SDDS object, reading only the last few rows.
+        """Read the requested number of rows from the end of each page."""
+        if lastrows < 1:
+            raise ValueError("lastrows must be positive.")
+        self._load(input, sddsdata.ReadPageLastRows, lastrows)
 
-        Args:
-            input (str): The input SDDS filename to load.
-            lastrows (int): Number of last rows to read.
-
-        Raises:
-            Exception: If unable to read the SDDS data.
-
-        This method reads only the last `lastrows` rows from each page of the SDDS file.
-        """
-        try:
-            # Open SDDS file
-            if sddsdata.InitializeInput(self.index, input) != 1:
-                time.sleep(1)
-                if sddsdata.InitializeInput(self.index, input) != 1:
-                    raise ValueError("Failed to initialize SDDS input.")
-
-            # Get data storage mode (SDDS_ASCII or SDDS_BINARY)
+    def _load(self, input, read_page, *args):
+        with self._dataset(sddsdata.InitializeInput, os.fspath(input)):
             self.mode = sddsdata.GetMode(self.index)
-
-            # Get description text and contents
             self.description = sddsdata.GetDescription(self.index)
-
-            # Get parameter names
             self.parameterName = sddsdata.GetParameterNames(self.index)
-            numberOfParameters = len(self.parameterName)
-
-            # Get array names
             self.arrayName = sddsdata.GetArrayNames(self.index)
-            numberOfArrays = len(self.arrayName)
-
-            # Get column names
             self.columnName = sddsdata.GetColumnNames(self.index)
-            numberOfColumns = len(self.columnName)
 
-            # Get parameter definitions
             self.parameterDefinition = [sddsdata.GetParameterDefinition(self.index, name) for name in self.parameterName]
-
-            # Get array definitions
             self.arrayDefinition = [sddsdata.GetArrayDefinition(self.index, name) for name in self.arrayName]
-
-            # Get column definitions
             self.columnDefinition = [sddsdata.GetColumnDefinition(self.index, name) for name in self.columnName]
 
-            # Initialize parameter, array, and column data
-            self.parameterData = [[] for _ in range(numberOfParameters)]
-            self.arrayData = [[] for _ in range(numberOfArrays)]
-            self.columnData = [[] for _ in range(numberOfColumns)]
-            self.arrayDimensions = [[] for _ in range(numberOfArrays)]
-
-            # Read in SDDS data (last rows)
-            page = sddsdata.ReadPageLastRows(self.index, lastrows)
-            if page != 1:
-                raise Exception("Unable to read SDDS data for the first page")
-            while page > 0:
-                for i in range(numberOfParameters):
-                    self.parameterData[i].append(sddsdata.GetParameter(self.index, i))
-                for i in range(numberOfArrays):
-                    self.arrayData[i].append(sddsdata.GetArray(self.index, i))
+            self.parameterData = [[] for _ in self.parameterName]
+            self.arrayData = [[] for _ in self.arrayName]
+            self.arrayDimensions = [[] for _ in self.arrayName]
+            self.columnData = [[] for _ in self.columnName]
+            self.loaded_pages = 0
+            while True:
+                page = read_page(self.index, *args)
+                if page == -1 and self.loaded_pages:
+                    break
+                if page <= 0:
+                    raise _sdds_error(f"Unable to read SDDS page {self.loaded_pages + 1}.")
+                for i, values in enumerate(self.parameterData):
+                    values.append(sddsdata.GetParameter(self.index, i))
+                for i, values in enumerate(self.arrayData):
+                    values.append(sddsdata.GetArray(self.index, i))
                     self.arrayDimensions[i].append(sddsdata.GetArrayDimensions(self.index, i))
                 rows = sddsdata.RowCount(self.index)
-                if rows > 0:
-                    for i in range(numberOfColumns):
-                        self.columnData[i].append(sddsdata.GetColumn(self.index, i))
-                else:
-                    for i in range(numberOfColumns):
-                        self.columnData[i].append([])
-                page = sddsdata.ReadPageLastRows(self.index, lastrows)
+                for i, values in enumerate(self.columnData):
+                    values.append(sddsdata.GetColumn(self.index, i) if rows else [])
+                self.loaded_pages += 1
 
-            # Close SDDS file
-            if sddsdata.Terminate(self.index) != 1:
-                raise ValueError("Failed to terminate SDDS input.")
-
-        except:
-            sddsdata.PrintErrors(self.SDDS_VERBOSE_PrintErrors)
-            raise
+    def _validate_pages(self):
+        """Check page and row counts before opening the destination file."""
+        page_counts = set()
+        for kind, names, definitions, data in (
+            ("parameter", self.parameterName, self.parameterDefinition, self.parameterData),
+            ("array", self.arrayName, self.arrayDefinition, self.arrayData),
+            ("column", self.columnName, self.columnDefinition, self.columnData),
+        ):
+            if not len(names) == len(definitions) == len(data):
+                raise ValueError(f"Unmatched {kind} names, definitions and data.")
+            for name, definition, values in zip(names, definitions, data):
+                if kind == "parameter" and definition[5] not in ("", None):
+                    # The header supplies the value on every page.
+                    if not len(values):
+                        continue
+                    if definition[4] == self.SDDS_ENUM:
+                        code = int(definition[5])
+                        label = parse_enum_values(definition[6]).get(code)
+                        if any(value not in (code, label) for value in values):
+                            raise ValueError(f"Conflicting values for fixed enum parameter {name!r}.")
+                page_counts.add(len(values))
+        if len(self.arrayDimensions) != len(self.arrayName):
+            raise ValueError("Unmatched array names and dimensions.")
+        page_counts.update(map(len, self.arrayDimensions))
+        if len(page_counts) > 1:
+            raise ValueError("Unequal number of pages in SDDS data.")
+        pages = next(iter(page_counts), 1 if self.parameterName else 0)
+        for page in range(pages):
+            if len({len(column[page]) for column in self.columnData}) > 1:
+                raise ValueError(f"Unequal number of column rows on page {page + 1}.")
+            for i, name in enumerate(self.arrayName):
+                shape = [index(length) for length in self.arrayDimensions[i][page]]
+                if (len(shape) != self.arrayDefinition[i][7] or
+                        any(length < 0 or length > 2**31 - 1 for length in shape) or
+                        prod(shape) != len(self.arrayData[i][page])):
+                    raise ValueError(f"Invalid dimensions for array {name!r} on page {page + 1}.")
+        return pages
 
     def save(self, output):
-        """
-        Saves the SDDS object's data to an SDDS file.
-
-        Args:
-            output (str): The output SDDS filename to save the data.
-
-        Raises:
-            Exception: If unable to write the SDDS data.
-
-        This method writes the data stored in the SDDS object to the specified file, including the
-        parameters, arrays, columns, and their data.
-        """
-        try:
-            # Check for invalid SDDS data
-            numberOfParameters = len(self.parameterName)
-            numberOfArrays = len(self.arrayName)
-            numberOfColumns = len(self.columnName)
-            pages = 0
-
-            if numberOfParameters != len(self.parameterData):
-                raise Exception("Unmatched parameterName and parameterData")
-            if numberOfArrays != len(self.arrayData):
-                raise Exception("Unmatched arrayName and arrayData")
-            if numberOfColumns != len(self.columnData):
-                raise Exception("Unmatched columnName and columnData")
-            if numberOfParameters != len(self.parameterDefinition):
-                raise Exception("Unmatched parameterName and parameterDefinition")
-            if numberOfArrays != len(self.arrayDefinition):
-                raise Exception("Unmatched arrayName and arrayDefinition")
-            if numberOfColumns != len(self.columnDefinition):
-                raise Exception("Unmatched columnName and columnDefinition")
-
-            if numberOfParameters > 0:
-                pages = len(self.parameterData[0])
-            elif numberOfColumns > 0:
-                pages = len(self.columnData[0])
-            elif numberOfArrays > 0:
-                pages = len(self.arrayData[0])
-
-            for i in range(numberOfParameters):
-                if pages != len(self.parameterData[i]):
-                    raise Exception("Unequal number of pages in parameter data")
-            for i in range(numberOfArrays):
-                if pages != len(self.arrayData[i]):
-                    raise Exception("Unequal number of pages in array data")
-                if pages != len(self.arrayDimensions[i]):
-                    raise Exception("Unequal number of pages in array dimension data")
-            for i in range(numberOfColumns):
-                if pages != len(self.columnData[i]):
-                    raise Exception("Unequal number of pages in column data")
-            for page in range(pages):
-                rows = 0
-                if numberOfColumns > 0:
-                    rows = len(self.columnData[0][page])
-                for i in range(numberOfColumns):
-                    if rows != len(self.columnData[i][page]):
-                        raise Exception("Unequal number of rows in column data")
-
-            # Open SDDS output file
-            if sddsdata.InitializeOutput(self.index, self.mode, 1, self.description[0], self.description[1], output) != 1:
-                raise ValueError("Failed to initialize SDDS output.")
-
-            # Define parameters, arrays, and columns
-            for i in range(numberOfParameters):
-                if sddsdata.DefineParameter(
-                    self.index,
-                    self.parameterName[i],
-                    self.parameterDefinition[i][0],
-                    self.parameterDefinition[i][1],
-                    self.parameterDefinition[i][2],
-                    self.parameterDefinition[i][3],
-                    self.parameterDefinition[i][4],
-                    self.parameterDefinition[i][5],
-                ) == -1:
-                    raise ValueError("Failed to define parameter.")
-
-            for i in range(numberOfArrays):
-                if sddsdata.DefineArray(
-                    self.index,
-                    self.arrayName[i],
-                    self.arrayDefinition[i][0],
-                    self.arrayDefinition[i][1],
-                    self.arrayDefinition[i][2],
-                    self.arrayDefinition[i][3],
-                    self.arrayDefinition[i][4],
-                    self.arrayDefinition[i][5],
-                    self.arrayDefinition[i][6],
-                    self.arrayDefinition[i][7],
-                ) == -1:
-                    raise ValueError("Failed to define array.")
-
-            for i in range(numberOfColumns):
-                if sddsdata.DefineColumn(
-                    self.index,
-                    self.columnName[i],
-                    self.columnDefinition[i][0],
-                    self.columnDefinition[i][1],
-                    self.columnDefinition[i][2],
-                    self.columnDefinition[i][3],
-                    self.columnDefinition[i][4],
-                    self.columnDefinition[i][5],
-                ) == -1:
-                    raise ValueError("Failed to define column.")
-
-            # Write SDDS header
+        """Write the dataset in the selected ASCII or binary mode."""
+        pages = self._validate_pages()
+        with self._dataset(sddsdata.InitializeOutput, self.mode, 1, *self.description, os.fspath(output)):
+            for kind, names, definitions, define in (
+                ("parameter", self.parameterName, self.parameterDefinition, sddsdata.DefineParameter),
+                ("array", self.arrayName, self.arrayDefinition, sddsdata.DefineArray),
+                ("column", self.columnName, self.columnDefinition, sddsdata.DefineColumn),
+            ):
+                for name, definition in zip(names, definitions):
+                    if define(self.index, name, *definition) == -1:
+                        raise _sdds_error(f"Failed to define {kind} {name!r}.")
             if sddsdata.WriteLayout(self.index) != 1:
-                raise ValueError("Failed to write SDDS layout.")
+                raise _sdds_error("Failed to write SDDS layout.")
 
-            # Write SDDS data
             for page in range(pages):
-                rows = 0
-                if numberOfColumns > 0:
-                    rows = len(self.columnData[0][page])
+                rows = len(self.columnData[0][page]) if self.columnData else 0
                 if sddsdata.StartPage(self.index, rows) != 1:
-                    raise ValueError("Failed to start SDDS page.")
-                for i in range(numberOfParameters):
-                    if sddsdata.SetParameter(self.index, i, self.parameterData[i][page]) != 1:
-                        raise ValueError("Failed to set parameter value.")
-                for i in range(numberOfArrays):
-                    if sddsdata.SetArray(
-                        self.index, i, self.arrayData[i][page], self.arrayDimensions[i][page]
-                    ) != 1:
-                        raise ValueError("Failed to set array value.")
-                for i in range(numberOfColumns):
-                    if sddsdata.SetColumn(self.index, i, self.columnData[i][page]) != 1:
-                        raise ValueError("Failed to set column value.")
+                    raise _sdds_error("Failed to start SDDS page.")
+                for i, values in enumerate(self.parameterData):
+                    if self.parameterDefinition[i][5] not in ("", None):
+                        continue
+                    if sddsdata.SetParameter(self.index, i, values[page]) != 1:
+                        raise _sdds_error(f"Failed to set parameter {self.parameterName[i]!r}.")
+                for i, values in enumerate(self.arrayData):
+                    if sddsdata.SetArray(self.index, i, values[page], self.arrayDimensions[i][page]) != 1:
+                        raise _sdds_error(f"Failed to set array {self.arrayName[i]!r}.")
+                for i, values in enumerate(self.columnData):
+                    if sddsdata.SetColumn(self.index, i, values[page]) != 1:
+                        raise _sdds_error(f"Failed to set column {self.columnName[i]!r}.")
                 if sddsdata.WritePage(self.index) != 1:
-                    raise ValueError("Failed to write SDDS page.")
-
-            # Close SDDS output file
-            if sddsdata.Terminate(self.index) != 1:
-                raise ValueError("Failed to terminate SDDS output.")
-        except:
-            sddsdata.PrintErrors(self.SDDS_VERBOSE_PrintErrors)
-            raise
+                    raise _sdds_error(f"Failed to write SDDS page {page + 1}.")
 
     def setDescription(self, text, contents):
         """
@@ -544,7 +349,7 @@ class SDDS:
         """
         self.description = [text, contents]
 
-    def defineParameter(self, name, symbol="", units="", description="", formatString="", type=SDDS_DOUBLE, fixedValue=""):
+    def defineParameter(self, name, symbol="", units="", description="", formatString="", type=SDDS_DOUBLE, fixedValue="", enum_values=None):
         """
         Defines a parameter for the SDDS object.
 
@@ -566,17 +371,25 @@ class SDDS:
                 - SDDS_LONGDOUBLE: Long double-precision floating-point number.
                 - SDDS_STRING: String (textual data).
                 - SDDS_CHARACTER: Single character.
+                - SDDS_ENUM: Signed 32-bit code with a label dictionary.
+            enum_values: Required for SDDS_ENUM. A code-to-label mapping or SDDS mapping string.
             fixedValue (str, optional): Fixed value of the parameter.
 
         This method adds a parameter definition to the SDDS object.
         """
+        metadata = _enum_metadata(type, enum_values, formatString)
+        if type == self.SDDS_ENUM and fixedValue not in ("", None):
+            if not isinstance(fixedValue, (str, int)) or not re.fullmatch(r"-?[0-9]+", str(fixedValue)):
+                raise ValueError("A fixed enum value must be a decimal code.")
+            if int(fixedValue) not in parse_enum_values(metadata[0]):
+                raise ValueError(f"Unmapped fixed enum code {fixedValue!r}.")
         self.parameterName.append(name)
         self.parameterDefinition.append(
-            [symbol, units, description, formatString, type, fixedValue]
+            [symbol, units, description, formatString, type, fixedValue] + metadata
         )
         self.parameterData.append([])
 
-    def defineSimpleParameter(self, name, type):
+    def defineSimpleParameter(self, name, type, enum_values=None):
         """
         Defines a simple parameter with minimal information.
 
@@ -594,14 +407,14 @@ class SDDS:
                 - SDDS_LONGDOUBLE: Long double-precision floating-point number.
                 - SDDS_STRING: String (textual data).
                 - SDDS_CHARACTER: Single character.
+                - SDDS_ENUM: Signed 32-bit code with a label dictionary.
+            enum_values: Required for SDDS_ENUM. A code-to-label mapping or SDDS mapping string.
 
         This method adds a parameter definition with default attributes.
         """
-        self.parameterName.append(name)
-        self.parameterDefinition.append(["", "", "", "", type, ""])
-        self.parameterData.append([])
+        self.defineParameter(name, type=type, enum_values=enum_values)
 
-    def defineArray(self, name, symbol="", units="", description="", formatString="", group_name="", type=SDDS_DOUBLE, fieldLength=0, dimensions=1):
+    def defineArray(self, name, symbol="", units="", description="", formatString="", group_name="", type=SDDS_DOUBLE, fieldLength=0, dimensions=1, enum_values=None):
         """
         Defines an array for the SDDS object.
 
@@ -624,19 +437,22 @@ class SDDS:
                 - SDDS_LONGDOUBLE: Long double-precision floating-point number.
                 - SDDS_STRING: String (textual data).
                 - SDDS_CHARACTER: Single character.
+                - SDDS_ENUM: Signed 32-bit code with a label dictionary.
+            enum_values: Required for SDDS_ENUM. A code-to-label mapping or SDDS mapping string.
             fieldLength (int, optional): Field length for the array.
             dimensions (int, optional): Number of dimensions of the array. Defaults to 1
 
         This method adds an array definition to the SDDS object.
         """
+        metadata = _enum_metadata(type, enum_values, formatString, fieldLength)
         self.arrayName.append(name)
         self.arrayDefinition.append(
-            [symbol, units, description, formatString, group_name, type, fieldLength, dimensions]
+            [symbol, units, description, formatString, group_name, type, fieldLength, dimensions] + metadata
         )
         self.arrayData.append([])
         self.arrayDimensions.append([])
 
-    def defineSimpleArray(self, name, type, dimensions):
+    def defineSimpleArray(self, name, type, dimensions, enum_values=None):
         """
         Defines a simple array with minimal information.
 
@@ -654,16 +470,15 @@ class SDDS:
                 - SDDS_LONGDOUBLE: Long double-precision floating-point number.
                 - SDDS_STRING: String (textual data).
                 - SDDS_CHARACTER: Single character.
+                - SDDS_ENUM: Signed 32-bit code with a label dictionary.
+            enum_values: Required for SDDS_ENUM. A code-to-label mapping or SDDS mapping string.
             dimensions (int): Number of dimensions of the array.
 
         This method adds an array definition with default attributes.
         """
-        self.arrayName.append(name)
-        self.arrayDefinition.append(["", "", "", "", "", type, 0, dimensions])
-        self.arrayData.append([])
-        self.arrayDimensions.append([])
+        self.defineArray(name, type=type, dimensions=dimensions, enum_values=enum_values)
 
-    def defineColumn(self, name, symbol="", units="", description="", formatString="", type=SDDS_DOUBLE, fieldLength=0):
+    def defineColumn(self, name, symbol="", units="", description="", formatString="", type=SDDS_DOUBLE, fieldLength=0, enum_values=None):
         """
         Defines a column for the SDDS object.
 
@@ -685,17 +500,20 @@ class SDDS:
                 - SDDS_LONGDOUBLE: Long double-precision floating-point number.
                 - SDDS_STRING: String (textual data).
                 - SDDS_CHARACTER: Single character.
+                - SDDS_ENUM: Signed 32-bit code with a label dictionary.
+            enum_values: Required for SDDS_ENUM. A code-to-label mapping or SDDS mapping string.
             fieldLength (int, optional): Field length for the column.
 
         This method adds a column definition to the SDDS object.
         """
+        metadata = _enum_metadata(type, enum_values, formatString, fieldLength)
         self.columnName.append(name)
         self.columnDefinition.append(
-            [symbol, units, description, formatString, type, fieldLength]
+            [symbol, units, description, formatString, type, fieldLength] + metadata
         )
         self.columnData.append([])
 
-    def defineSimpleColumn(self, name, type):
+    def defineSimpleColumn(self, name, type, enum_values=None):
         """
         Defines a simple column with minimal information.
 
@@ -713,12 +531,12 @@ class SDDS:
                 - SDDS_LONGDOUBLE: Long double-precision floating-point number.
                 - SDDS_STRING: String (textual data).
                 - SDDS_CHARACTER: Single character.
+                - SDDS_ENUM: Signed 32-bit code with a label dictionary.
+            enum_values: Required for SDDS_ENUM. A code-to-label mapping or SDDS mapping string.
 
         This method adds a column definition with default attributes.
         """
-        self.columnName.append(name)
-        self.columnDefinition.append(["", "", "", "", type, 0])
-        self.columnData.append([])
+        self.defineColumn(name, type=type, enum_values=enum_values)
 
     def setParameterValueList(self, name, valueList):
         """
@@ -804,20 +622,10 @@ class SDDS:
         Raises:
             Exception: If the parameter name or page is invalid.
         """
-        page = page - 1
-        numberOfParameters = len(self.parameterName)
-        if name in self.parameterName:
-            i = self.parameterName.index(name)
-            if len(self.parameterData[i]) == page:
-                return(self.parameterData[i][page:])
-            elif len(self.parameterData[i]) < page or page < 0:
-                msg = "Invalid page " + str(page + 1)
-                raise Exception(msg)
-            else:
-                return(self.parameterData[i][page])
-        else:
-            msg = "Invalid parameter name " + name
-            raise Exception(msg)
+        values = self.parameterData[self.parameterName.index(name)]
+        if not 1 <= page <= len(values):
+            raise ValueError(f"Invalid page {page}")
+        return values[page - 1]
 
     def setArrayValueLists(self, name, valueList, dimensionList):
         """
@@ -928,20 +736,10 @@ class SDDS:
         Raises:
             Exception: If the array name or page is invalid.
         """
-        page = page - 1
-        numberOfArrays = len(self.arrayName)
-        if name in self.arrayName:
-            i = self.arrayName.index(name)
-            if len(self.arrayData[i]) == page:
-                return(self.arrayData[i][page:])
-            elif len(self.arrayData[i]) < page or page < 0:
-                msg = "Invalid page " + str(page + 1)
-                raise Exception(msg)
-            else:
-                return(self.arrayData[i][page])
-        else:
-            msg = "Invalid array name " + name
-            raise Exception(msg)
+        values = self.arrayData[self.arrayName.index(name)]
+        if not 1 <= page <= len(values):
+            raise ValueError(f"Invalid page {page}")
+        return values[page - 1]
 
     def getArrayDimensionList(self, name, page=1):
         """
@@ -957,20 +755,10 @@ class SDDS:
         Raises:
             Exception: If the array name or page is invalid.
         """
-        page = page - 1
-        numberOfArrays = len(self.arrayName)
-        if name in self.arrayName:
-            i = self.arrayName.index(name)
-            if len(self.arrayData[i]) == page:
-                return(self.arrayDimensions[i][page:])
-            elif len(self.arrayData[i]) < page or page < 0:
-                msg = "Invalid page " + str(page + 1)
-                raise Exception(msg)
-            else:
-                return(self.arrayDimensions[i][page])
-        else:
-            msg = "Invalid array name " + name
-            raise Exception(msg)
+        values = self.arrayDimensions[self.arrayName.index(name)]
+        if not 1 <= page <= len(values):
+            raise ValueError(f"Invalid page {page}")
+        return values[page - 1]
 
     def setColumnValueLists(self, name, valueList):
         """
@@ -1054,20 +842,10 @@ class SDDS:
         Raises:
             Exception: If the column name or page is invalid.
         """
-        page = page - 1
-        numberOfColumns = len(self.columnName)
-        if name in self.columnName:
-            i = self.columnName.index(name)
-            if len(self.columnData[i]) == page:
-                return(self.columnData[i][page:])
-            elif len(self.columnData[i]) < page or page < 0:
-                msg = "Invalid page " + str(page + 1)
-                raise Exception(msg)
-            else:
-                return(self.columnData[i][page])
-        else:
-            msg = "Invalid column name " + name
-            raise Exception(msg)
+        values = self.columnData[self.columnName.index(name)]
+        if not 1 <= page <= len(values):
+            raise ValueError(f"Invalid page {page}")
+        return values[page - 1]
 
     def setColumnValue(self, name, value, page=1, row=1):
         """
@@ -1125,31 +903,12 @@ class SDDS:
         Raises:
             Exception: If the column name, page, or row is invalid.
         """
-        page = page - 1
-        row = row - 1
-        numberOfColumns = len(self.columnName)
-        if name in self.columnName:
-            i = self.columnName.index(name)
-            if len(self.columnData[i]) == page:
-                if row == 0:
-                    return(self.columnData[i][page:])
-                else:
-                    msg = "Invalid row " + str(row + 1)
-                    raise Exception(msg)
-            elif len(self.columnData[i]) < page or page < 0:
-                msg = "Invalid page " + str(page + 1)
-                raise Exception(msg)
-            else:
-                if len(self.columnData[i][page]) == row:
-                    return(self.columnData[i][page][row:])
-                elif len(self.columnData[i][page]) < row or row < 0:
-                    msg = "Invalid row " + str(row + 1)
-                    raise Exception(msg)
-                else:
-                    return(self.columnData[i][page][row])
-        else:
-            msg = "Invalid column name " + name
-            raise Exception(msg)
+        values = self.columnData[self.columnName.index(name)]
+        if not 1 <= page <= len(values):
+            raise ValueError(f"Invalid page {page}")
+        if not 1 <= row <= len(values[page - 1]):
+            raise ValueError(f"Invalid row {row}")
+        return values[page - 1][row - 1]
 
     def getParameterCount(self):
         """
@@ -1269,9 +1028,9 @@ class SDDS:
             msg = "Invalid parameter name " + name
             raise Exception(msg)
 
-    def getArrayDatatype(self, name):
+    def getArrayUnits(self, name):
         """
-        Retrieves the units of a array.
+        Retrieves the units of an array.
     
         Args:
             name (str): Array name.
@@ -1285,7 +1044,7 @@ class SDDS:
             msg = "Invalid array name " + name
             raise Exception(msg)
     
-    def getColumnDatatype(self, name):
+    def getColumnUnits(self, name):
         """
         Retrieves the units of a column.
 
@@ -1301,12 +1060,27 @@ class SDDS:
             msg = "Invalid column name " + name
             raise Exception(msg)
 
+    def getArrayEnumValues(self, name):
+        """Return this array's code-to-label dictionary, or None for a primitive type."""
+        definition = self.arrayDefinition[self.arrayName.index(name)]
+        return parse_enum_values(definition[-1]) if definition[5] == self.SDDS_ENUM else None
+
+    def getParameterEnumValues(self, name):
+        """Return this parameter's code-to-label dictionary, or None for a primitive type."""
+        definition = self.parameterDefinition[self.parameterName.index(name)]
+        return parse_enum_values(definition[-1]) if definition[4] == self.SDDS_ENUM else None
+
+    def getColumnEnumValues(self, name):
+        """Return this column's code-to-label dictionary, or None for a primitive type."""
+        definition = self.columnDefinition[self.columnName.index(name)]
+        return parse_enum_values(definition[-1]) if definition[4] == self.SDDS_ENUM else None
+
     def pageCount(self):
         """
-        Retrieves the number or loaded pages
+        Retrieves the number of loaded pages
 
         Returns:
-            int: Number or loaded pages
+            int: Number of loaded pages
         """
         return(self.loaded_pages)
 
@@ -1338,6 +1112,7 @@ SDDS_USHORT = SDDS.SDDS_USHORT
 SDDS_UINT16 = SDDS.SDDS_UINT16
 SDDS_STRING = SDDS.SDDS_STRING
 SDDS_CHARACTER = SDDS.SDDS_CHARACTER
+SDDS_ENUM = SDDS.SDDS_ENUM
 SDDS_NUM_TYPES = SDDS.SDDS_NUM_TYPES
 SDDS_BINARY = SDDS.SDDS_BINARY 
 SDDS_ASCII = SDDS.SDDS_ASCII
@@ -1361,10 +1136,7 @@ def load(input_file) -> SDDS:
     sdds_obj = SDDS()
 
     # Load the file
-    try:
-        sdds_obj.load(input_file)
-    except Exception as e:
-        raise ValueError(f"Failed to load the SDDS file: {e}")
+    sdds_obj.load(input_file)
 
     return sdds_obj
 
@@ -1374,13 +1146,13 @@ def loadSparse(input_file, interval, offset) -> SDDS:
 
     Args:
         input_file (str): The input SDDS filename to load.
-        interval (int): Interval between pages to read.
-        offset (int): Offset to start reading from.
+        interval (int): Interval between rows to read.
+        offset (int): Zero-based row offset in each page.
 
     Raises:
         Exception: If unable to read the SDDS data.
 
-    This method reads every `interval` pages from the SDDS file, starting from the page at `offset`.
+    This method samples rows on every page with the given interval starting at `offset`.
     """
     # Initialize an SDDS object
     sdds_obj = SDDS()
@@ -1389,7 +1161,7 @@ def loadSparse(input_file, interval, offset) -> SDDS:
     try:
         sdds_obj.loadSparse(input_file, interval, offset)
     except Exception as e:
-        raise ValueError(f"Failed to load the SDDS file: {e}")
+        raise ValueError(f"Failed to load the SDDS file: {e}") from e
 
     return sdds_obj
 
@@ -1413,7 +1185,7 @@ def loadLastRows(input_file, lastrows) -> SDDS:
     try:
         sdds_obj.loadLastRows(input_file, lastrows)
     except Exception as e:
-        raise ValueError(f"Failed to load the SDDS file: {e}")
+        raise ValueError(f"Failed to load the SDDS file: {e}") from e
 
     return sdds_obj
 
@@ -1434,7 +1206,7 @@ def save(sdds_obj : SDDS, output_file):
     try:
         sdds_obj.save(output_file)
     except Exception as e:
-        raise ValueError(f"Failed to load the SDDS file: {e}")
+        raise ValueError(f"Failed to save the SDDS file: {e}") from e
 
 def sdds_data_type_to_string(data_type_code):
     """
@@ -1459,6 +1231,7 @@ def sdds_data_type_to_string(data_type_code):
         9: "SDDS_USHORT",
         10: "SDDS_STRING",
         11: "SDDS_CHARACTER",
+        12: "SDDS_ENUM",
     }
     return data_type_map.get(data_type_code, "Unknown Data Type")
 
@@ -1485,6 +1258,7 @@ def sdds_data_type_to_short_string(data_type_code):
         9: "ushort",
         10: "string",
         11: "character",
+        12: "enum",
     }
     return data_type_map.get(data_type_code, "Unknown Data Type")
 
@@ -1511,6 +1285,7 @@ def sdds_short_string_to_data_type(data_type_code):
         "ushort": 9,
         "string": 10,
         "character": 11,
+        "enum": 12,
     }
     return data_type_map.get(data_type_code, "Unknown Data Type")
 
@@ -1853,6 +1628,8 @@ def demo6(output):
 class Description:
     text: Optional[str] = None
     contents: Optional[str] = None
+
+
 @dataclass
 class Parameter:
     name: str
@@ -1862,6 +1639,9 @@ class Parameter:
     description: Optional[Any] = None
     format_string: Optional[Any] = None
     fixed_value: Optional[str] = None
+    enum_values: Optional[Union[str, Mapping[int, str]]] = None
+
+
 @dataclass
 class Array:
     name: str
@@ -1873,6 +1653,9 @@ class Array:
     group_name: Optional[Any] = None
     field_length: Optional[Any] = None
     dimensions: Optional[Any] = None
+    enum_values: Optional[Union[str, Mapping[int, str]]] = None
+
+
 @dataclass
 class Column:
     name: str
@@ -1882,6 +1665,9 @@ class Column:
     description: Optional[Any] = None
     format_string: Optional[Any] = None
     field_length: Optional[Any] = None
+    enum_values: Optional[Union[str, Mapping[int, str]]] = None
+
+
 class SddsFile:
     def __init__(self):
         self.pages = 0
@@ -1891,167 +1677,73 @@ class SddsFile:
         self.array_dims = {}
 
 def read(input_file) -> SddsFile:
-    """
-    Mostly backward compatible with the PyLHC sdds module read() function.
-    Unlike the PyLHC version, this function reads all the SDDS pages and works with column data.
-    The data is returned in a structured dictionary.
+    """Read a dataset keyed by field name. Use load() if different kinds share a name."""
+    sdds_obj = load(input_file)
+    names = sdds_obj.parameterName + sdds_obj.arrayName + sdds_obj.columnName
+    if len(names) != len(set(names)):
+        raise ValueError("Fields of different kinds share a name. Use sdds.load() to preserve all fields.")
 
-    Args:
-        input_file (str): The input SDDS file to be read.
+    result = SddsFile()
+    result.binary = sdds_obj.mode == SDDS.SDDS_BINARY
+    result.description = Description(*(part or None for part in sdds_obj.description))
+    result.pages = sdds_obj.loaded_pages
 
-    Returns:
-        dict: A dictionary with parameters, arrays, and columns data.
-              Example structure:
-              {
-                  pages =        {integer},
-                  binary =       {boolean},
-                  "definitions": {name: {"type:" string, "units": string, "description": string},
-                  "values":      {parameter_name: {[Page1Value, Page2Value, ...]},
-                                 {array_name:     {[Page1List, Page2List, ...]},
-                                 {column_name:    {[Page1List, Page2List, ...]},
-                  "values":      {array_name:     {[page1DimList, Page2DimList, ...]}
-              }
-    """
-    # Initialize an SDDS object
-    sdds_obj = SDDS()
+    for cls, field_names, definitions, values in (
+        (Parameter, sdds_obj.parameterName, sdds_obj.parameterDefinition, sdds_obj.parameterData),
+        (Array, sdds_obj.arrayName, sdds_obj.arrayDefinition, sdds_obj.arrayData),
+        (Column, sdds_obj.columnName, sdds_obj.columnDefinition, sdds_obj.columnData),
+    ):
+        for name, definition, data in zip(field_names, definitions, values):
+            symbol, units, description, fmt = definition[:4]
+            datatype = definition[5 if cls is Array else 4]
+            field = cls(name, sdds_data_type_to_short_string(datatype), symbol or None,
+                        units or None, description or None, fmt or None)
+            if datatype == SDDS_ENUM:
+                field.enum_values = definition[-1]
+            if cls is Parameter:
+                field.fixed_value = definition[5] or None
+            elif cls is Array:
+                field.group_name = definition[4] or None
+                field.field_length = definition[6] or None
+                field.dimensions = definition[7]
+            else:
+                field.field_length = definition[5] or None
+            result.definitions[name] = field
+            result.values[name] = data
+    result.array_dims = dict(zip(sdds_obj.arrayName, sdds_obj.arrayDimensions))
+    return result
 
-    # Load the file
-    try:
-        sdds_obj.load(input_file)
-    except Exception as e:
-        raise ValueError(f"Failed to load the SDDS file: {e}")
-
-    # Initialize the output dictionary
-    sdds_data = SddsFile()
-
-    # Store the data mode (ascii or binary)
-    if sdds_obj.mode == SDDS.SDDS_BINARY:
-        sdds_data.binary = True
-    else:
-        sdds_data.binary = False
-
-    # Store description data
-    text = sdds_obj.description[0] if sdds_obj.description[0] != "" else None
-    contents = sdds_obj.description[1] if sdds_obj.description[1] != "" else None
-    description_instance = Description(text=text, contents=contents)
-    sdds_data.description = description_instance
-
-    # Store number of pages
-    sdds_data.pages = sdds_obj.loaded_pages
-
-    # Store parameter data
-    if sdds_obj.parameterName:
-        for i, definition in enumerate(sdds_obj.parameterDefinition):
-            name = sdds_obj.parameterName[i]
-            symbol = definition[0] if definition[0] != '' else None
-            units = definition[1] if definition[1] != '' else None
-            description = definition[2] if definition[2] != '' else None
-            formatString = definition[3] if definition[3] != '' else None
-            datatype = sdds_data_type_to_short_string(definition[4])
-            fixedValue = definition[5] if definition[5] != '' else None
-            parameter_instance = Parameter(name=name, type=datatype, symbol=symbol, units=units, description=description, format_string=formatString, fixed_value=fixedValue)
-            sdds_data.definitions.update({name: parameter_instance})
-            sdds_data.values.update({name: sdds_obj.parameterData[i]})
-
-    # Store array data
-    if sdds_obj.arrayName:
-        for i, definition in enumerate(sdds_obj.arrayDefinition):
-            name = sdds_obj.arrayName[i]
-            symbol = definition[0] if definition[0] != '' else None
-            units = definition[1] if definition[1] != '' else None
-            description = definition[2] if definition[2] != '' else None
-            formatString = definition[3] if definition[3] != '' else None
-            group_name = definition[4] if definition[4] != '' else None
-            datatype = sdds_data_type_to_short_string(definition[5])
-            fieldLength = definition[6] if definition[6] != 0 else None
-            dimensions = definition[7] if definition[7] != '' else None
-            array_instance = Array(name=name, type=datatype, symbol=symbol, units=units, description=description, format_string=formatString, group_name=group_name, field_length=fieldLength, dimensions=dimensions)
-            sdds_data.definitions.update({name: array_instance})
-            sdds_data.values.update({name: sdds_obj.arrayData[i]})
-            sdds_data.array_dims.update({name: sdds_obj.arrayDimensions[i]})
-
-    # Store column data
-    if sdds_obj.columnName:
-        for i, definition in enumerate(sdds_obj.columnDefinition):
-            name = sdds_obj.columnName[i]
-            symbol = definition[0] if definition[0] != '' else None
-            units = definition[1] if definition[1] != '' else None
-            description = definition[2] if definition[2] != '' else None
-            formatString = definition[3] if definition[3] != '' else None
-            datatype = sdds_data_type_to_short_string(definition[4])
-            fieldLength = definition[5] if definition[5] != 0 else None
-            column_instance = Column(name=name, type=datatype, symbol=symbol, units=units, description=description, format_string=formatString, field_length=fieldLength)
-            sdds_data.definitions.update({name: column_instance})
-            sdds_data.values.update({name: sdds_obj.columnData[i]})
-
-    # Return the dictionary
-    return sdds_data
 
 def write(sdds_file: SddsFile, output_file):
-    """
-    Mostly backward compatible with the PyLHC sdds module write() function.
-    Unlike the PyLHC version, this function writes all the SDDS pages and works with column data.
-    The data is expected to be in a structured dictionary like that returned from the read() function.
+    """Write the named fields and pages of an SddsFile, preserving enum dictionaries."""
+    dataset = SDDS()
+    if getattr(sdds_file, "binary", False):
+        dataset.mode = SDDS_BINARY
+    description = getattr(sdds_file, "description", None)
+    if description:
+        dataset.setDescription(description.text or "", description.contents or "")
 
-    Args:
-        output_file (str): The output SDDS file to be written to.
-    """
-    # Initialize an SDDS object
-    sdds_obj = SDDS()
-
-    # Set the data mode (ascii or binary)
-    if hasattr(sdds_file, 'binary'):
-        if sdds_file.binary:
-            sdds_obj.mode = SDDS.SDDS_BINARY
+    for name, field in sdds_file.definitions.items():
+        if not isinstance(field, (Parameter, Array, Column)):
+            raise TypeError(f"Unsupported SDDS definition for {name!r}.")
+        datatype = sdds_short_string_to_data_type(field.type)
+        if not isinstance(datatype, int):
+            raise ValueError(f"Unknown SDDS type {field.type!r} for {name!r}.")
+        common = dict(symbol=field.symbol or "", units=field.units or "",
+                      description=field.description or "", formatString=field.format_string or "",
+                      type=datatype, enum_values=field.enum_values)
+        if isinstance(field, Parameter):
+            fixed = field.fixed_value if field.fixed_value is not None else ""
+            dataset.defineParameter(name, fixedValue=fixed, **common)
+            if name in sdds_file.values or fixed == "":
+                dataset.setParameterValueList(name, sdds_file.values[name])
+        elif isinstance(field, Array):
+            dimensions = field.dimensions if field.dimensions is not None else 1
+            dataset.defineArray(name, group_name=field.group_name or "", fieldLength=field.field_length or 0,
+                                dimensions=dimensions, **common)
+            dataset.setArrayValueLists(name, sdds_file.values[name], sdds_file.array_dims[name])
         else:
-            sdds_obj.mode = SDDS.SDDS_ASCII
+            dataset.defineColumn(name, fieldLength=field.field_length or 0, **common)
+            dataset.setColumnValueLists(name, sdds_file.values[name])
 
-    # Set description data
-    if hasattr(sdds_file, 'description'):
-        text = sdds_file.description.text if sdds_file.description.text != None else ''
-        contents = sdds_file.description.contents if sdds_file.description.contents != None else ''
-        sdds_obj.setDescription(text, contents)
-    
-    for name in sdds_file.definitions:
-        if isinstance(sdds_file.definitions[name], Parameter):
-            # Set parameter data
-            parameter_instance = sdds_file.definitions[name]
-            symbol = parameter_instance.symbol if parameter_instance.symbol != None else ""
-            units = parameter_instance.units if parameter_instance.units != None else ""
-            description = parameter_instance.description if parameter_instance.description != None else ""
-            formatString = parameter_instance.format_string if parameter_instance.format_string != None else ""
-            datatype = sdds_short_string_to_data_type(parameter_instance.type)
-            fixedValue = parameter_instance.fixed_value if parameter_instance.fixed_value != None else ""
-            sdds_obj.defineParameter(name, symbol=symbol, units=units, description=description,
-                                     formatString=formatString, type=datatype, fixedValue=fixedValue)
-            sdds_obj.setParameterValueList(name, sdds_file.values[name])
-        elif isinstance(sdds_file.definitions[name], Array):
-            # Set array data
-            array_instance = sdds_file.definitions[name]
-            symbol = array_instance.symbol if array_instance.symbol != None else ""
-            units = array_instance.units if array_instance.units != None else ""
-            description = array_instance.description if array_instance.description != None else ""
-            formatString = array_instance.format_string if array_instance.format_string != None else ""
-            group_name = array_instance.group_name if array_instance.group_name != None else ""
-            datatype = sdds_short_string_to_data_type(array_instance.type)
-            fieldLength = array_instance.field_length if array_instance.field_length != None else 0
-            dimensions = array_instance.dimensions if array_instance.dimensions != None else 1
-            sdds_obj.defineArray(name, symbol=symbol, units=units, description=description,
-                                 formatString=formatString, group_name=group_name, type=datatype,
-                                 fieldLength=fieldLength, dimensions=dimensions)
-            sdds_obj.setArrayValueLists(name, sdds_file.values[name], sdds_file.array_dims[name])
-        elif isinstance(sdds_file.definitions[name], Column):
-            # Set column data
-            column_instance = sdds_file.definitions[name]
-            symbol = column_instance.symbol if column_instance.symbol != None else ""
-            units = column_instance.units if column_instance.units != None else ""
-            description = column_instance.description if column_instance.description != None else ""
-            formatString = column_instance.format_string if column_instance.format_string != None else ""
-            datatype = sdds_short_string_to_data_type(column_instance.type)
-            fieldLength = column_instance.field_length if column_instance.field_length != None else 0
-            sdds_obj.defineColumn(name, symbol=symbol, units=units, description=description,
-                                  formatString=formatString, type=datatype, fieldLength=fieldLength)
-            sdds_obj.setColumnValueLists(name, sdds_file.values[name])
-
-    # Set the data to the output file
-    sdds_obj.save(output_file)
+    dataset.save(output_file)

@@ -1,4 +1,9 @@
-from .sdds import SDDS, load, loadSparse, loadLastRows, save, sdds_data_type_to_string, sdds_data_type_to_short_string, sdds_short_string_to_data_type, demo1, demo2, demo3, demo4, demo5, demo6, read, write
+from .sdds import (
+    SDDS, load, loadSparse, loadLastRows, save, sddsdata, parse_enum_values,
+    sdds_data_type_to_string, sdds_data_type_to_short_string, sdds_short_string_to_data_type,
+    demo1, demo2, demo3, demo4, demo5, demo6, read, write,
+    SddsFile, Description, Parameter, Array, Column,
+)
 
 
 # Expose all constants from sdds.py
@@ -27,6 +32,7 @@ SDDS_USHORT = SDDS.SDDS_USHORT
 SDDS_UINT16 = SDDS.SDDS_UINT16
 SDDS_STRING = SDDS.SDDS_STRING
 SDDS_CHARACTER = SDDS.SDDS_CHARACTER
+SDDS_ENUM = SDDS.SDDS_ENUM
 SDDS_NUM_TYPES = SDDS.SDDS_NUM_TYPES
 SDDS_BINARY = SDDS.SDDS_BINARY
 SDDS_ASCII = SDDS.SDDS_ASCII
@@ -34,6 +40,13 @@ SDDS_FLUSH_TABLE = SDDS.SDDS_FLUSH_TABLE
 
 __all__ = [
     "SDDS",
+    "sddsdata",
+    "parse_enum_values",
+    "SddsFile",
+    "Description",
+    "Parameter",
+    "Array",
+    "Column",
     "load",
     "loadSparse",
     "loadLastRows",
@@ -74,6 +87,7 @@ __all__ = [
     "SDDS_UINT16",
     "SDDS_STRING",
     "SDDS_CHARACTER",
+    "SDDS_ENUM",
     "SDDS_NUM_TYPES",
     "SDDS_BINARY",
     "SDDS_ASCII",

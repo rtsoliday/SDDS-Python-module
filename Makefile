@@ -29,10 +29,6 @@ DIRS += $(SDDS_REPO)/mdblib
 DIRS += $(SDDS_REPO)/mdbmth
 DIRS += $(SDDS_REPO)/rpns/code
 DIRS += $(SDDS_REPO)/SDDSlib
-DIRS += $(SDDS_REPO)/fftpack
-DIRS += $(SDDS_REPO)/matlib
-DIRS += $(SDDS_REPO)/mdbcommon
-DIRS += $(SDDS_REPO)/utils
 DIRS += sdds
 DIRS += PyPI
 DIRS += Anaconda
@@ -43,6 +39,8 @@ all: $(DIRS)
 
 ifneq ($(GSL_REPO),)
   $(GSL_REPO):
+	# Generate the GSL headers before parallel compilation starts.
+	$(MAKE) -C $@ -f Makefile.MSVC lib
 	$(MAKE) -C $@ -f Makefile.MSVC all
 endif
 $(SDDS_REPO)/zlib:
@@ -57,16 +55,8 @@ $(SDDS_REPO)/rpns/code: $(SDDS_REPO)/mdbmth $(GSL_REPO)
 	$(MAKE) -C $@
 $(SDDS_REPO)/SDDSlib: $(SDDS_REPO)/rpns/code
 	$(MAKE) -C $@
-$(SDDS_REPO)/fftpack: $(SDDS_REPO)/SDDSlib
-	$(MAKE) -C $@
-$(SDDS_REPO)/matlib: $(SDDS_REPO)/fftpack
-	$(MAKE) -C $@
-$(SDDS_REPO)/mdbcommon: $(SDDS_REPO)/matlib
-	$(MAKE) -C $@
-$(SDDS_REPO)/utils: $(SDDS_REPO)/mdbcommon
-	$(MAKE) -C $@
 ifeq ($(OS), Windows)
-sdds: $(SDDS_REPO)/utils
+sdds: $(SDDS_REPO)/SDDSlib
 	$(MAKE) -C $@ clean
 	$(MAKE) PY=8 -C $@
 	$(MAKE) -C $@ clean
@@ -82,7 +72,7 @@ sdds: $(SDDS_REPO)/utils
 	$(MAKE) -C $@ clean
 	$(MAKE) PY=14 -C $@
 else
-sdds: $(SDDS_REPO)/utils
+sdds: $(SDDS_REPO)/SDDSlib
 	$(MAKE) -C $@
 endif
 PyPI: sdds
