@@ -6,11 +6,16 @@ import subprocess
 import sys
 
 
+def macos_names(binary, option):
+    """Read Mach-O install names (-D) or all linked libraries (-L)."""
+    output = subprocess.check_output(["otool", "-arch", platform.machine(), option, binary], text=True)
+    return [line.strip().split(" (", 1)[0] for line in output.splitlines()[1:]]
+
+
 def runtime_links(binary):
     """Yield each external link and the Conda package supplying it."""
     if sys.platform == "darwin":
-        output = subprocess.check_output(["otool", "-arch", platform.machine(), "-L", binary], text=True)
-        links = [line.strip().split(" (", 1)[0] for line in output.splitlines()[1:]]
+        links = macos_names(binary, "-L")
     else:
         links = subprocess.check_output(["patchelf", "--print-needed", binary], text=True).splitlines()
 

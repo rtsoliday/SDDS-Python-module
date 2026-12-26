@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from packaging_common import VERSION, python_minors, python_requires, render_template, stage_package
-from Anaconda.src.prepare_runtime import runtime_links
+from Anaconda.src.prepare_runtime import macos_names, runtime_links
 
 
 def linux_requirements(binary):
@@ -49,17 +49,41 @@ def native_requirements(binaries):
     return host, run
 
 
+def self_contained_macos(binaries, host):
+    """Only skip adding a Conda rpath if every dependency already resolves."""
+    if sys.platform != "darwin" or host or not binaries:
+        return False
+    bundled = {f"@loader_path/{binary.name}" for binary in binaries}
+    for binary in binaries:
+        links = macos_names(binary, "-L")
+        # A dylib's first entry is its own install name, not a dependency.
+        # In particular libomp's ID can start with @rpath.
+        if links[:1] == macos_names(binary, "-D"):
+            links = links[1:]
+        if not links or any(link not in bundled and not link.startswith(("/usr/lib/", "/System/Library/"))
+                            for link in links):
+            return False
+    return True
+
+
 def main():
     src = Path(__file__).resolve().parent / "src"
     files = stage_package(src)
     binaries = [src / "sdds" / name for name in files if name.endswith((".so", ".dylib"))]
     host, run = native_requirements(binaries)
+    preserve = self_contained_macos(binaries, host)
+    runtime_files = " ".join(binary.name for binary in binaries)
     # Each Conda variant ships only its own CPython extension. setup.py
     # selects that file using the interpreter in the Conda host environment.
     files = [name for name in files if not name.endswith(".pyd")]
     replacements = {
         "VERSION": VERSION,
-        "RUNTIME_BINARIES": " ".join(binary.name for binary in binaries),
+        "RUNTIME_BINARIES": runtime_files,
+        # Avoid modifying ad hoc signatures when a new rpath serves no purpose.
+        # Keep conda-build's relocation and dependency checks enabled.
+        # An inline list is misread as a selector on Conda's second parse.
+        "RPATHS": '  rpaths:\n    - ""' if preserve else "",
+        "RELOCATED_FILES": "" if preserve else runtime_files,
         "HOST_DEPS": "\n".join(f"    - {name}" for name in host),
         "RUN_DEPS": "\n".join(f"    - {name}" for name in run),
         "PYFILES": repr(files),

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]), *sys.path]):
     from Anaconda import build as conda
-    from Anaconda.build import linux_requirements, native_requirements
+    from Anaconda.build import linux_requirements, native_requirements, self_contained_macos
     from Anaconda.src.finalize_metadata import finalize_metadata
     from Anaconda.src.prepare_runtime import prepare_runtime
 
@@ -29,11 +29,16 @@ class CondaTests(unittest.TestCase):
         with patch.object(conda, "__file__", str(self.prefix / "build.py")), \
                 patch.object(conda, "stage_package", return_value=["sddsdata.so"]), \
                 patch.object(conda, "native_requirements", return_value=([], [])), patch("builtins.print"):
-            conda.main()
-            recipe = (src / "meta.yaml").read_text(encoding="utf-8")
-            build = recipe.split("build:\n", 1)[1].split("requirements:", 1)[0]
-            self.assertIn("  include_recipe: false", build.splitlines())
-            self.assertLess(build.index("pip install"), build.index("finalize_metadata.py"))
+            for preserve in (True, False):
+                with self.subTest(preserve=preserve), patch.object(conda, "self_contained_macos", return_value=preserve):
+                    conda.main()
+                    recipe = (src / "meta.yaml").read_text(encoding="utf-8")
+                    build = recipe.split("build:\n", 1)[1].split("requirements:", 1)[0]
+                    self.assertIn("  include_recipe: false", build.splitlines())
+                    self.assertLess(build.index("pip install"), build.index("finalize_metadata.py"))
+                    # Conda's selector parser consumes an inline empty-string list.
+                    self.assertEqual('  rpaths:\n    - ""' in build, preserve)
+                    self.assertEqual("sddsdata.so" in build.split("finalize_metadata.py")[1], not preserve)
 
     def test_conda_removes_temporary_source_and_invalidated_record_fields(self):
         dist = self.prefix / "sdds-6.0.0.dist-info"
@@ -48,14 +53,41 @@ class CondaTests(unittest.TestCase):
             for name in [*mutable, *unchanged, f"{dist.name}/direct_url.json"]:
                 writer.writerow((name, "sha256=original", "42"))
             writer.writerow((f"{dist.name}/RECORD", "", ""))
-        finalize_metadata(dist, ["sddsdata.so", "libomp.dylib"])
+        # A self-contained macOS build leaves its signed binaries untouched.
+        finalize_metadata(dist, [])
         self.assertFalse(url.exists())
+        with record.open(encoding="utf-8", newline="") as stream:
+            rows = list(csv.reader(stream))
+        for name in mutable[1:]:
+            self.assertIn([name, "sha256=original", "42"], rows)
+        # An ordinary Unix build relocates its binaries after pip install.
+        # Older pip versions may also omit direct_url.json entirely.
+        finalize_metadata(dist, ["sddsdata.so", "libomp.dylib"])
         with record.open(encoding="utf-8", newline="") as stream:
             rows = list(csv.reader(stream))
         expected = [[name, "", ""] for name in mutable]
         expected.extend([name, "sha256=original", "42"] for name in unchanged)
         expected.append([f"{dist.name}/RECORD", "", ""])
         self.assertEqual(rows, expected)
+
+    @patch("sys.platform", "darwin")
+    @patch("subprocess.check_output")
+    def test_only_self_contained_macos_can_omit_conda_rpath(self, query):
+        runtime = self.prefix / "libomp.dylib"
+        system = "\t/usr/lib/libSystem.B.dylib\n"
+        query.side_effect = [
+            "sddsdata.so:\n\t@loader_path/libomp.dylib\n" + system, "sddsdata.so:\n",
+            "libomp.dylib:\n\t@rpath/libomp.dylib\n" + system, "libomp.dylib:\n@rpath/libomp.dylib\n",
+        ]
+        self.assertTrue(self_contained_macos([self.binary, runtime], []))
+        self.assertFalse(self_contained_macos([self.binary], ["gsl"]))
+        for link in ("@loader_path/missing.dylib", "@rpath/libomp.dylib", "/opt/local/lib/libfoo.dylib"):
+            with self.subTest(link=link):
+                query.side_effect = [f"sddsdata.so:\n\t{link}\n" + system, "sddsdata.so:\n"]
+                self.assertFalse(self_contained_macos([self.binary, runtime], []))
+        for platform in ("win32", "linux"):
+            with patch("sys.platform", platform):
+                self.assertFalse(self_contained_macos([self.binary], []))
 
     @patch("subprocess.check_output")
     def test_linux_runtime_requirements(self, query):
