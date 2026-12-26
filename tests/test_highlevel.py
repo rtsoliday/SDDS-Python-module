@@ -2,6 +2,7 @@
 
 import os
 import stat
+import struct
 import tempfile
 import unittest
 from enum import IntEnum
@@ -233,6 +234,30 @@ class TestHighLevel(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(error):
                 data.save(self.path)
         self.assertFalse(self.path.exists())
+
+    def test_binary_utf8_string_lengths(self):
+        data = sdds.SDDS()
+        data.mode = sdds.SDDS_BINARY
+        data.defineSimpleParameter("unit", sdds.SDDS_STRING)
+        data.defineSimpleArray("labels", sdds.SDDS_STRING, 1)
+        data.defineSimpleColumn("sites", sdds.SDDS_STRING)
+        labels = ["β", "", "BPM.1"]
+        sites = ["漢字", "🌱", ""]
+        data.setParameterValue("unit", "µrad")
+        data.setArrayValueList("labels", labels, [len(labels)])
+        data.setColumnValueList("sites", sites)
+        for order, fmt in (("big", ">i"), ("little", "<i")):
+            with self.subTest(order=order), patch.dict(os.environ, SDDS_OUTPUT_ENDIANESS=order):
+                data.save(self.path)
+                raw = self.path.read_bytes()
+                # Row count, parameter, array dimension, array entries and column cells.
+                expected = struct.pack(fmt, 3) + struct.pack(fmt, 5) + "µrad".encode()
+                expected += struct.pack(fmt, 3)
+                for size, text in zip((2, 0, 5, 6, 4, 0), labels + sites):
+                    expected += struct.pack(fmt, size) + text.encode()
+                self.assertEqual(raw[raw.index(b"&data"):].split(b"\n", 1)[1], expected)
+                self.assertEqual(sdds.read(self.path).values,
+                                 {"unit": ["µrad"], "labels": [labels], "sites": [sites]})
 
     def test_fixed_only_multiple_pages(self):
         data = sdds.SDDS()
