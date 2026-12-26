@@ -108,3 +108,32 @@ class TestNativeValues(unittest.TestCase):
         with self.assertRaises(OverflowError):
             sddsdata.SetColumn(self.index, "f", [1e80])
         self.assertEqual(sddsdata.SetColumn(self.index, "f", [float("inf")]), 1)
+
+    def test_type_indices_and_modes_cannot_wrap(self):
+        self.start_output()
+        i = self.index
+        self.addCleanup(sddsdata.SetAutoCheckMode, sddsdata.SetAutoCheckMode(0))
+        for kind in ("Parameter", "Array", "Column"):
+            dimensions = (1,) if kind == "Array" else ()
+            define = getattr(sddsdata, "DefineSimple" + kind)
+            self.assertEqual(define(i, "field", "", sdds.SDDS_LONG, *dimensions), 1)
+            get_type = getattr(sddsdata, "Get" + kind + "Type")
+            check = getattr(sddsdata, "Check" + kind)
+            self.assertEqual(get_type(i, 0), sdds.SDDS_LONG)
+            for offset in (2**32, -(2**32)):
+                with self.subTest(kind=kind, offset=offset), self.assertRaises(OverflowError):
+                    get_type(i, offset)
+                with self.subTest(kind=kind, offset=offset), self.assertRaises(OverflowError):
+                    check(i, "field", "", offset + sdds.SDDS_LONG)
+        for function, args in [
+            (sddsdata.GetTypeName, (2**32 + sdds.SDDS_ENUM,)),
+            (sddsdata.GetTypeSize, (2**32 + sdds.SDDS_LONG,)),
+            (sddsdata.SetDataMode, (i, 2**32 + sdds.SDDS_ASCII)),
+            (sddsdata.DeferSavingLayout, (i, 2**32)),
+            (sddsdata.SetAutoCheckMode, (2**32,)),
+            (sddsdata.SetAutoCheckMode, (-1,)),
+        ]:
+            with self.subTest(function=function, args=args), self.assertRaises(OverflowError):
+                function(*args)
+        self.assertEqual(sddsdata.SetAutoCheckMode(2**32 - 1), 0)
+        self.assertEqual(sddsdata.SetAutoCheckMode(0), 2**32 - 1)

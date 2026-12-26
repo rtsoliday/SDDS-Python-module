@@ -44,6 +44,26 @@ static int parse_dataset_index(PyObject *value, void *result)
   return 1;
 }
 
+/* The unsigned PyArg_ParseTuple formats mask overflowing bits. Toolkit mode
+ * flags use all 32 bits, so check their range before narrowing. */
+static int parse_uint32(PyObject *value, void *result)
+{
+  PyObject *integer = PyNumber_Index(value);
+  unsigned long long number;
+  if (!integer)
+    return 0;
+  number = PyLong_AsUnsignedLongLong(integer);
+  Py_DECREF(integer);
+  if (PyErr_Occurred())
+    return 0;
+  if (number > UINT32_MAX) {
+    PyErr_SetString(PyExc_OverflowError, "SDDS mode out of range for uint32_t");
+    return 0;
+  }
+  *(uint32_t *)result = (uint32_t)number;
+  return 1;
+}
+
 /* Initializers zero the target structure, so reusing an open index would
  * abandon its current stream and buffered writes. SDDS_Terminate clears
  * these fields both on normal close and after failed initialization. */
@@ -793,8 +813,8 @@ static PyObject* sddsdata_ProcessColumnString( PyObject* self, PyObject* args )
 {
   long fileIndex;
   char *string;
-  long mode;
-  if (!PyArg_ParseTuple(args, "O&sl", parse_dataset_index, &fileIndex, &string, &mode)) {
+  int mode;
+  if (!PyArg_ParseTuple(args, "O&si", parse_dataset_index, &fileIndex, &string, &mode)) {
     return 0;
   }
   return PyLong_FromLong(SDDS_ProcessColumnString(&dataset_f[fileIndex], string, mode));
@@ -835,8 +855,8 @@ static PyObject* sddsdata_ProcessParameterString( PyObject* self, PyObject* args
 {
   long fileIndex;
   char *string;
-  long mode;
-  if (!PyArg_ParseTuple(args, "O&sl", parse_dataset_index, &fileIndex, &string, &mode)) {
+  int mode;
+  if (!PyArg_ParseTuple(args, "O&si", parse_dataset_index, &fileIndex, &string, &mode)) {
     return 0;
   }
   return PyLong_FromLong(SDDS_ProcessParameterString(&dataset_f[fileIndex], string, mode));
@@ -1075,8 +1095,9 @@ static PyObject* sddsdata_CopyAdditionalRows( PyObject* self, PyObject* args )
  */
 static PyObject* sddsdata_DeferSavingLayout( PyObject* self, PyObject* args )
 {
-  long fileIndex, mode;
-  if (!PyArg_ParseTuple(args, "O&l", parse_dataset_index, &fileIndex, &mode)) {
+  long fileIndex;
+  int mode;
+  if (!PyArg_ParseTuple(args, "O&i", parse_dataset_index, &fileIndex, &mode)) {
     return NULL;
   }
   SDDS_DeferSavingLayout(&dataset_f[fileIndex],mode);
@@ -1214,8 +1235,9 @@ static PyObject* sddsdata_WritePage( PyObject* self, PyObject* args )
  */
 static PyObject* sddsdata_UpdatePage( PyObject* self, PyObject* args )
 {
-  long fileIndex, mode;
-  if (!PyArg_ParseTuple(args, "O&l", parse_dataset_index, &fileIndex, &mode)) {
+  long fileIndex;
+  uint32_t mode;
+  if (!PyArg_ParseTuple(args, "O&O&", parse_dataset_index, &fileIndex, parse_uint32, &mode)) {
     return 0;
   }
   return PyLong_FromLong(SDDS_UpdatePage(&dataset_f[fileIndex], mode));
@@ -1362,8 +1384,8 @@ static PyObject* sddsdata_RowCount( PyObject* self, PyObject* args )
 static PyObject* sddsdata_SetColumnFlags( PyObject* self, PyObject* args )
 {
   long fileIndex;
-  long column_flag_value;
-  if (!PyArg_ParseTuple(args, "O&l", parse_dataset_index, &fileIndex, &column_flag_value)) {
+  int column_flag_value;
+  if (!PyArg_ParseTuple(args, "O&i", parse_dataset_index, &fileIndex, &column_flag_value)) {
     return 0;
   }
   return PyLong_FromLong(SDDS_SetColumnFlags(&dataset_f[fileIndex], column_flag_value));
@@ -1383,8 +1405,8 @@ static PyObject* sddsdata_SetColumnFlags( PyObject* self, PyObject* args )
 static PyObject* sddsdata_SetRowFlags( PyObject* self, PyObject* args )
 {
   long fileIndex;
-  long row_flag_value;
-  if (!PyArg_ParseTuple(args, "O&l", parse_dataset_index, &fileIndex, &row_flag_value)) {
+  int row_flag_value;
+  if (!PyArg_ParseTuple(args, "O&i", parse_dataset_index, &fileIndex, &row_flag_value)) {
     return 0;
   }
   return PyLong_FromLong(SDDS_SetRowFlags(&dataset_f[fileIndex], row_flag_value));
@@ -1727,8 +1749,8 @@ static PyObject* sddsdata_RegisterProgramName( PyObject* self, PyObject* args )
  */
 static PyObject* sddsdata_PrintErrors( PyObject* self, PyObject* args ) 
 {
-  long mode;
-  if (!PyArg_ParseTuple(args, "l", &mode)) {
+  int mode;
+  if (!PyArg_ParseTuple(args, "i", &mode)) {
     return NULL;
   }
   SDDS_PrintErrors(stderr, mode);
@@ -1864,8 +1886,8 @@ static PyObject* sddsdata_TransferAllColumnDefinitions( PyObject* self, PyObject
 {
   long fileIndexTarget;
   long fileIndexSource;
-  long mode;
-  if (!PyArg_ParseTuple(args, "O&O&l", parse_dataset_index, &fileIndexTarget, parse_dataset_index, &fileIndexSource, &mode)) {
+  uint32_t mode;
+  if (!PyArg_ParseTuple(args, "O&O&O&", parse_dataset_index, &fileIndexTarget, parse_dataset_index, &fileIndexSource, parse_uint32, &mode)) {
     return 0;
   }
   return PyLong_FromLong(SDDS_TransferAllColumnDefinitions(&dataset_f[fileIndexTarget], &dataset_f[fileIndexSource], mode));
@@ -1885,8 +1907,8 @@ static PyObject* sddsdata_TransferAllArrayDefinitions( PyObject* self, PyObject*
 {
   long fileIndexTarget;
   long fileIndexSource;
-  long mode;
-  if (!PyArg_ParseTuple(args, "O&O&l", parse_dataset_index, &fileIndexTarget, parse_dataset_index, &fileIndexSource, &mode)) {
+  uint32_t mode;
+  if (!PyArg_ParseTuple(args, "O&O&O&", parse_dataset_index, &fileIndexTarget, parse_dataset_index, &fileIndexSource, parse_uint32, &mode)) {
     return 0;
   }
   return PyLong_FromLong(SDDS_TransferAllArrayDefinitions(&dataset_f[fileIndexTarget], &dataset_f[fileIndexSource], mode));
@@ -1906,8 +1928,8 @@ static PyObject* sddsdata_TransferAllParameterDefinitions( PyObject* self, PyObj
 {
   long fileIndexTarget;
   long fileIndexSource;
-  long mode;
-  if (!PyArg_ParseTuple(args, "O&O&l", parse_dataset_index, &fileIndexTarget, parse_dataset_index, &fileIndexSource, &mode)) {
+  uint32_t mode;
+  if (!PyArg_ParseTuple(args, "O&O&O&", parse_dataset_index, &fileIndexTarget, parse_dataset_index, &fileIndexSource, parse_uint32, &mode)) {
     return 0;
   }
   return PyLong_FromLong(SDDS_TransferAllParameterDefinitions(&dataset_f[fileIndexTarget], &dataset_f[fileIndexSource], mode));
@@ -1982,8 +2004,8 @@ static PyObject* sddsdata_GetParameterIndex( PyObject* self, PyObject* args )
 static PyObject* sddsdata_GetColumnType( PyObject* self, PyObject* args )
 {
   long fileIndex;
-  long index;
-  if (!PyArg_ParseTuple(args, "O&l", parse_dataset_index, &fileIndex, &index)) {
+  int index;
+  if (!PyArg_ParseTuple(args, "O&i", parse_dataset_index, &fileIndex, &index)) {
     return 0;
   }
   return PyLong_FromLong(SDDS_GetColumnType(&dataset_f[fileIndex], index));
@@ -2001,8 +2023,8 @@ static PyObject* sddsdata_GetColumnType( PyObject* self, PyObject* args )
 static PyObject* sddsdata_GetArrayType( PyObject* self, PyObject* args )
 {
   long fileIndex;
-  long index;
-  if (!PyArg_ParseTuple(args, "O&l", parse_dataset_index, &fileIndex, &index)) {
+  int index;
+  if (!PyArg_ParseTuple(args, "O&i", parse_dataset_index, &fileIndex, &index)) {
     return 0;
   }
   return PyLong_FromLong(SDDS_GetArrayType(&dataset_f[fileIndex], index));
@@ -2114,8 +2136,8 @@ static PyObject* sddsdata_GetArrayDefinition( PyObject* self, PyObject* args )
 static PyObject* sddsdata_GetParameterType( PyObject* self, PyObject* args )
 {
   long fileIndex;
-  long index;
-  if (!PyArg_ParseTuple(args, "O&l", parse_dataset_index, &fileIndex, &index)) {
+  int index;
+  if (!PyArg_ParseTuple(args, "O&i", parse_dataset_index, &fileIndex, &index)) {
     return 0;
   }
   return PyLong_FromLong(SDDS_GetParameterType(&dataset_f[fileIndex], index));
@@ -2178,8 +2200,8 @@ static PyObject* sddsdata_GetParameterDefinition( PyObject* self, PyObject* args
  */
 static PyObject* sddsdata_GetTypeSize( PyObject* self, PyObject* args )
 {
-  long type;
-  if (!PyArg_ParseTuple(args, "l", &type)) {
+  int type;
+  if (!PyArg_ParseTuple(args, "i", &type)) {
     return NULL;
   }
   return PyLong_FromLong(SDDS_GetTypeSize(type));
@@ -2195,10 +2217,9 @@ static PyObject* sddsdata_GetTypeSize( PyObject* self, PyObject* args )
  */
 static PyObject* sddsdata_GetTypeName( PyObject* self, PyObject* args )
 {
-  long type;
+  int type;
   char *name;
-  char msgbuf[256];
-  if (!PyArg_ParseTuple(args, "l", &type)) {
+  if (!PyArg_ParseTuple(args, "i", &type)) {
     return NULL;
   }
   name = SDDS_GetTypeName(type);
@@ -2207,9 +2228,7 @@ static PyObject* sddsdata_GetTypeName( PyObject* self, PyObject* args )
     SDDS_Free(name);
     return result;
   }
-  sprintf(msgbuf, "sdds.GetTypeName: %ld is an invalid SDDS data type", type);
-  PyErr_SetString(PyExc_ValueError, msgbuf);
-  return NULL;
+  return PyErr_Format(PyExc_ValueError, "sdds.GetTypeName: %d is an invalid SDDS data type", type);
 }
 
 /**
@@ -2245,8 +2264,8 @@ static PyObject* sddsdata_CheckColumn( PyObject* self, PyObject* args )
   long fileIndex;
   char *name;
   char *units;
-  long type;
-  if (!PyArg_ParseTuple(args, "O&ssl", parse_dataset_index, &fileIndex, &name, &units, &type)) {
+  int type;
+  if (!PyArg_ParseTuple(args, "O&ssi", parse_dataset_index, &fileIndex, &name, &units, &type)) {
     return NULL;
   }
   return PyLong_FromLong(SDDS_CheckColumn(&dataset_f[fileIndex], name, units, type, stderr));
@@ -2268,8 +2287,8 @@ static PyObject* sddsdata_CheckArray( PyObject* self, PyObject* args )
   long fileIndex;
   char *name;
   char *units;
-  long type;
-  if (!PyArg_ParseTuple(args, "O&ssl", parse_dataset_index, &fileIndex, &name, &units, &type)) {
+  int type;
+  if (!PyArg_ParseTuple(args, "O&ssi", parse_dataset_index, &fileIndex, &name, &units, &type)) {
     return NULL;
   }
   return PyLong_FromLong(SDDS_CheckArray(&dataset_f[fileIndex], name, units, type, stderr));
@@ -2291,8 +2310,8 @@ static PyObject* sddsdata_CheckParameter( PyObject* self, PyObject* args )
   long fileIndex;
   char *name;
   char *units;
-  long type;
-  if (!PyArg_ParseTuple(args, "O&ssl", parse_dataset_index, &fileIndex, &name, &units, &type)) {
+  int type;
+  if (!PyArg_ParseTuple(args, "O&ssi", parse_dataset_index, &fileIndex, &name, &units, &type)) {
     return NULL;
   }
   return PyLong_FromLong(SDDS_CheckParameter(&dataset_f[fileIndex], name, units, type, stderr));
@@ -2409,8 +2428,8 @@ static PyObject* sddsdata_DeleteParameterFixedValues( PyObject* self, PyObject* 
 static PyObject* sddsdata_SetDataMode( PyObject* self, PyObject* args )
 {
   long fileIndex;
-  long newmode;
-  if (!PyArg_ParseTuple(args, "O&l", parse_dataset_index, &fileIndex, &newmode)) {
+  int newmode;
+  if (!PyArg_ParseTuple(args, "O&i", parse_dataset_index, &fileIndex, &newmode)) {
     return 0;
   }
   return PyLong_FromLong(SDDS_SetDataMode(&dataset_f[fileIndex], newmode));
@@ -2449,11 +2468,11 @@ static PyObject* sddsdata_CheckDataset( PyObject* self, PyObject* args )
  */
 static PyObject* sddsdata_SetAutoCheckMode( PyObject* self, PyObject* args )
 {
-  long newMode;
-  if (!PyArg_ParseTuple(args, "l", &newMode)) {
+  uint32_t newMode;
+  if (!PyArg_ParseTuple(args, "O&", parse_uint32, &newMode)) {
     return 0;
   }
-  return PyLong_FromLong(SDDS_SetAutoCheckMode(newMode));
+  return PyLong_FromUnsignedLong(SDDS_SetAutoCheckMode(newMode));
 }
 
 typedef char **(*NameLookup)(SDDS_DATASET *, int32_t *);
