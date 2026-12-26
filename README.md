@@ -83,9 +83,12 @@ binary mode to preserve other page counts for these layouts.
 A page value supplied for a fixed parameter must agree with the header.
 Use `r"\000"` for a fixed empty string. An empty definition string
 means the parameter is supplied on each page. Fixed strings use SDDS escapes.
-Use `r"\012"` for a newline and `r"\\"` for a literal backslash. Layouts without
-enums cannot preserve literal newlines in header metadata, so the high-level
-writer rejects them. Fixed strings must decode to valid UTF-8.
+Use `r"\012"` for a newline, `r"\042"` for a double quote and `r"\\"` for a
+literal backslash in a fixed string. Fixed strings must decode to valid UTF-8.
+Without enums the high-level writer rejects literal newlines and unescaped
+double quotes in header metadata before opening the destination. Legacy
+readers would replace the newlines with spaces and retain the backslashes
+added before quotes. Ordinary page strings do not have this restriction.
 Fixed integer values must fit their declared type. For
 `SDDS_CHARACTER`, use one character with a code point from 0 through 255.
 

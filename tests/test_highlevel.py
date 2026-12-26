@@ -432,6 +432,36 @@ class TestHighLevel(unittest.TestCase):
                     self.assertFalse(actual.binary)
                     self.assertEqual(actual.values, saved.values)
 
+    def test_lossy_legacy_quotes_preserve_original(self):
+        for field in (b'&description text="Sample \\"A\\"" &end\n',
+                      b'&parameter name=p,type=string,fixed_value="\\"abc\\"" &end\n',
+                      b'&column name=y,type=string,description="Sample \\"A\\"" &end\n'):
+            original = (b"SDDS6\n" + field + b"&column name=x,type=long &end\n&data mode=ascii &end\n1\n"
+                        + (b"sample " if field.startswith(b"&column") else b"") + b"42\n")
+            for mode in (sdds.SDDS_ASCII, sdds.SDDS_BINARY):
+                with self.subTest(field=field, mode=mode):
+                    self.path.write_bytes(original)
+                    data = sdds.read(self.path)
+                    data.binary = mode == sdds.SDDS_BINARY
+                    with self.assertRaisesRegex(ValueError, "quotes"):
+                        sdds.write(data, self.path)
+                    self.assertEqual(self.path.read_bytes(), original)
+
+    def test_representable_header_quotes_round_trip(self):
+        for with_enum in (False, True):
+            data = sdds.SDDS()
+            if with_enum:
+                data.defineParameter("e", type=sdds.SDDS_ENUM, fixedValue=0, enum_values={0: "OK"})
+            text = 'Sample "A"' if with_enum else r'Sample \"A\"'
+            data.setDescription(text, "")
+            data.defineParameter("p", type=sdds.SDDS_STRING, fixedValue=r"\042abc\042")
+            data.save(self.path)
+            for _ in range(2):
+                loaded = sdds.read(self.path)
+                self.assertEqual(loaded.description.text, text)
+                self.assertEqual(loaded.values["p"], ['"abc"'])
+                sdds.write(loaded, self.path)
+
     def test_legacy_header_does_not_silently_fold_newlines(self):
         for mode in (sdds.SDDS_BINARY, sdds.SDDS_ASCII):
             for fixed in (True, False):

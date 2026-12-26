@@ -347,15 +347,22 @@ class SDDS:
     def _validate_pages(self, output):
         """Check page and row counts before opening the destination file."""
         # The toolkit uses a legacy header unless there is an enum. Its
-        # parser folds physical newlines to spaces even inside quoted values.
+        # parser folds physical newlines and retains backslashes added by
+        # the writer before literal quotes. Both changes survive a header read.
         has_enum = (any(d[4] == self.SDDS_ENUM for d in self.parameterDefinition + self.columnDefinition)
                     or any(d[5] == self.SDDS_ENUM for d in self.arrayDefinition))
         if not has_enum:
             # Fixed characters are escaped by the native binding.
             fields = [self.description, *self.arrayDefinition, *self.columnDefinition]
             fields.extend(d[:5] if d[4] == self.SDDS_CHARACTER else d for d in self.parameterDefinition)
-            if any(isinstance(item, str) and "\n" in item for field in fields for item in field):
-                raise ValueError(r"Legacy SDDS headers cannot preserve newlines. Use \012 in fixed strings.")
+            for field in fields:
+                for item in field:
+                    if not isinstance(item, str):
+                        continue
+                    if "\n" in item:
+                        raise ValueError(r"Legacy SDDS headers cannot preserve newlines. Use \012 in fixed strings.")
+                    if re.search(r'(?<!\\)"', item):
+                        raise ValueError(r"Legacy SDDS headers cannot preserve unescaped quotes. Use \042 for a literal quote in fixed strings.")
         page_counts = set()
         for kind, names, definitions, data in (
             ("parameter", self.parameterName, self.parameterDefinition, self.parameterData),
