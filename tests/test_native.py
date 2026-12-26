@@ -137,3 +137,24 @@ class TestNativeValues(unittest.TestCase):
                 function(*args)
         self.assertEqual(sddsdata.SetAutoCheckMode(2**32 - 1), 0)
         self.assertEqual(sddsdata.SetAutoCheckMode(0), 2**32 - 1)
+
+    def test_fixed_character_escapes(self):
+        self.start_output()
+        for value in (r"\777", r"\400", r"\08", r"\999", r"\0000", r"\123x", r"\n!", r"\q", "\\雪", "雪"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                sddsdata.DefineParameter(self.index, "bad", "", "", "", "", sdds.SDDS_CHARACTER, value)
+        self.assertEqual(sddsdata.ParameterCount(self.index), 0)
+        self.assertEqual(sddsdata.Terminate(self.index), 1)
+
+        data = sdds.SDDS()
+        escapes = {r"\0": "\0", r"\32": "\032", r"\377": "ÿ", r"\n": "\n", r"\\": "\\",
+                   r"\!": "!", r'\"': '"', r"\?": "?"}
+        for i, text in enumerate(escapes):
+            data.defineParameter(f"p{i}", type=sdds.SDDS_CHARACTER, fixedValue=text)
+        for mode in (sdds.SDDS_ASCII, sdds.SDDS_BINARY):
+            data.mode = mode
+            data.save(self.filename)
+            for _ in range(2):
+                loaded = sdds.load(self.filename)
+                self.assertEqual(loaded.parameterData, [[c] for c in escapes.values()])
+                loaded.save(self.filename)

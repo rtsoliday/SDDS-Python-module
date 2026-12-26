@@ -429,6 +429,19 @@ static PyObject* sddsdata_SetTerminateMode( PyObject* self, PyObject* args )
 
 static int check_fixed_number(int32_t type, const char *text);
 
+/* GetParameterDefinition returns the header's escaped spelling. Accept one
+ * SDDS escape or one to three octal digits encoding exactly one byte. */
+static int valid_character_escape(const char *text)
+{
+  size_t digits;
+  if (text[0] != '\\' || !text[1])
+    return 0;
+  if (!text[2] && strchr("ntbrfv\\'\"a?!", text[1]))
+    return 1;
+  digits = strspn(text + 1, "01234567");
+  return digits >= 1 && digits <= 3 && !text[digits + 1] && (digits < 3 || text[1] <= '3');
+}
+
 /**
  * @brief Defines a parameter in an SDDS dataset.
  * 
@@ -507,7 +520,7 @@ static PyObject* sddsdata_DefineParameter( PyObject* self, PyObject* args )
     }
     if (!*fixed)
       fixed = NULL;
-    else if (type == SDDS_CHARACTER && fixed[0] != '\\') {
+    else if (type == SDDS_CHARACTER && !valid_character_escape(fixed)) {
       Py_XDECREF(converted);
       return PyErr_Format(PyExc_ValueError, "Expected one SDDS character or escape sequence");
     } else if (SDDS_NUMERIC_TYPE(type) && !check_fixed_number(type, fixed)) {
