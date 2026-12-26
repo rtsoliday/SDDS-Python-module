@@ -1,9 +1,12 @@
 """High-level SDDS read/write edge cases."""
 
+import os
+import stat
 import tempfile
 import unittest
 from enum import IntEnum
 from pathlib import Path
+from unittest.mock import patch
 
 import sdds
 
@@ -84,6 +87,107 @@ class TestHighLevel(unittest.TestCase):
         with self.assertRaises(ValueError):
             data.save(self.path)
         self.assertEqual(self.path.read_bytes(), b"original")
+
+    def test_failed_save_never_publishes_partial_data(self):
+        for suffix in (".sdds", ".sdds.gz", ".sdds.xz", ".sdds.lzma"):
+            path = self.path.with_suffix(suffix)
+            for field in ("fixed", "parameter", "array", "column"):
+                data = sdds.SDDS()
+                if field == "fixed":
+                    data.defineParameter("p", type=sdds.SDDS_SHORT, fixedValue=32768)
+                elif field == "parameter":
+                    data.defineSimpleParameter("p", sdds.SDDS_CHARACTER)
+                    data.setParameterValueList("p", ["A", "too long"])
+                elif field == "array":
+                    data.defineSimpleArray("a", sdds.SDDS_STRING, 1)
+                    data.setArrayValueLists("a", [["first"], ["x\0y"]], [[1], [1]])
+                else:
+                    data.defineSimpleColumn("c", sdds.SDDS_SHORT)
+                    data.setColumnValueLists("c", [[1], [32768]])
+                with self.subTest(suffix=suffix, field=field):
+                    path.write_bytes(b"original")
+                    with self.assertRaises((ValueError, OverflowError)):
+                        data.save(path)
+                    self.assertEqual(path.read_bytes(), b"original")
+                    path.unlink()
+                    with self.assertRaises((ValueError, OverflowError)):
+                        data.save(path)
+                    self.assertEqual(list(path.parent.iterdir()), [])
+            data = sdds.SDDS()
+            data.defineSimpleColumn("c", sdds.SDDS_SHORT)
+            data.setColumnValueList("c", [42])
+            path.write_bytes(b"original")
+            data.save(path)
+            self.assertEqual(sdds.load(path).getColumnValueList("c"), [42])
+            path.unlink()
+
+    def test_close_failure_preserves_original(self):
+        data = sdds.SDDS()
+        data.defineSimpleColumn("x", sdds.SDDS_LONG)
+        data.setColumnValueList("x", [7])
+        self.path.write_bytes(b"original")
+        terminate = sdds.sddsdata.Terminate
+
+        def failed_close(i):
+            self.assertEqual(terminate(i), 1)
+            return 0
+
+        with patch.object(sdds.sddsdata, "Terminate", failed_close):
+            with self.assertRaisesRegex(ValueError, "close"):
+                data.save(self.path)
+        self.assertEqual(self.path.read_bytes(), b"original")
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_failed_replace_cleans_up(self):
+        self.path.write_bytes(b"original")
+        with patch("os.replace", side_effect=PermissionError("destination in use")):
+            with self.assertRaises(PermissionError):
+                sdds.SDDS().save(self.path)
+        self.assertEqual(self.path.read_bytes(), b"original")
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    @unittest.skipIf(os.name == "nt", "POSIX permissions and symbolic links")
+    def test_save_follows_link_and_preserves_mode(self):
+        target = self.path.with_name("target")
+        target.write_bytes(b"original")
+        target.chmod(0o640)
+        link = self.path.with_suffix(".gz")
+        link.symlink_to(target.name)
+        data = sdds.SDDS()
+        data.defineSimpleColumn("x", sdds.SDDS_LONG)
+        data.setColumnValueList("x", [123])
+        data.save(link)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+        self.assertTrue(target.read_bytes().startswith(b"\x1f\x8b"))
+        self.assertEqual(sdds.load(link).getColumnValueList("x"), [123])
+
+    @unittest.skipIf(os.name == "nt", "POSIX path resolution and symbolic links")
+    def test_save_requires_valid_parent_directories(self):
+        self.path.write_bytes(b"original")
+        invalid = self.path.parent / "missing" / ".." / self.path.name
+        link = self.path.with_name("link")
+        link.symlink_to(invalid)
+        for path in (invalid, link):
+            with self.subTest(path=path):
+                with self.assertRaises(FileNotFoundError):
+                    sdds.SDDS().save(path)
+                self.assertEqual(self.path.read_bytes(), b"original")
+        link.unlink()
+        target = self.path.with_name("new.sdds")
+        link.symlink_to(target.name)
+        sdds.SDDS().save(link)
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(target.read_bytes().startswith(b"SDDS"))
+
+    def test_fixed_enum_page_values_must_match_header(self):
+        data = sdds.SDDS()
+        data.defineParameter("p", type=sdds.SDDS_ENUM, fixedValue=1, enum_values={0: "OFF", 1: "ON"})
+        for value, error in (("OFF", ValueError), (0, ValueError), (2**32 + 1, OverflowError)):
+            data.setParameterValue("p", value)
+            with self.subTest(value=value), self.assertRaises(error):
+                data.save(self.path)
+        self.assertFalse(self.path.exists())
 
     def test_fixed_only_multiple_pages(self):
         data = sdds.SDDS()

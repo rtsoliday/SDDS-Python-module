@@ -79,6 +79,12 @@ enums retain the toolkit's usual minimum format version. The toolkit writes
 `.xz` and `.lzma` files in binary mode. On Windows, use ASCII for
 `SDDS_LONGDOUBLE` because the native 80-bit binary format is unavailable.
 
+`SDDS.save()` and `write()` write regular files to a temporary location in
+the destination directory and replace the file after a successful close.
+This requires write access to that directory. Saving through a symbolic link
+updates its target. Hard links to the old file retain the old contents.
+Pipes and devices are written directly.
+
 `loadSparse(path, interval, offset)` samples rows in **each** page starting at
 the zero-based offset. `loadLastRows(path, count)` reads the last rows of each
 page. Use `load` when different field kinds share a name, since `read` uses

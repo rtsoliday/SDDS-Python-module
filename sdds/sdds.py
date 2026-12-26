@@ -13,13 +13,14 @@ import importlib
 import importlib.util
 import os
 import re
+import stat
 import sys
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from itertools import chain
 from math import prod
 from operator import index
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Mapping, Optional, Union
 
 
@@ -85,24 +86,57 @@ def _enum_metadata(datatype, enum_values, format_string, field_length=0):
     return [enum_values]
 
 
-def _validate_enum_data(name, kind, definition, values, fixed):
-    """Check enum values before the native output routine truncates an existing file."""
-    mapping = parse_enum_values(definition[-1])
-    if fixed:
-        code = int(definition[5])
-        mapping = {code: mapping[code]}
-    labels = set(mapping.values())
-    cells = values if kind == "parameter" else chain.from_iterable(values)
-    for value in cells:
+def _validate_fixed_enum(name, definition, values):
+    """Fixed parameters skip native per-page conversion and must match the header."""
+    code = int(definition[5])
+    label = parse_enum_values(definition[-1])[code]
+    for value in values:
         if isinstance(value, str):
-            valid = value in labels
+            valid = value == label
         else:
-            code = index(value)
-            if not -(2**31) <= code < 2**31:
-                raise OverflowError(f"Enum code {code} is out of range for {kind} {name!r}.")
-            valid = code in mapping
+            actual = index(value)
+            if not -(2**31) <= actual < 2**31:
+                raise OverflowError(f"Enum code {actual} is out of range for parameter {name!r}.")
+            valid = actual == code
         if not valid:
-            raise ValueError(f"Invalid enum value {value!r} for {kind} {name!r}.")
+            raise ValueError(f"Invalid fixed enum value {value!r} for {name!r}.")
+
+
+@contextmanager
+def _output_path(output):
+    """Publish regular files only after all native writes and close succeed."""
+    target = Path(output)
+    try:
+        existing = os.stat(output)
+    except FileNotFoundError:
+        existing = None
+        # Only the leaf may be missing. Non-strict resolution can silently
+        # turn missing/../file into an overwrite of a different file.
+        while target.is_symlink():
+            target = target.parent / os.readlink(target)
+        target = target.parent.resolve(strict=True) / target.name
+    else:
+        if not stat.S_ISREG(existing.st_mode):
+            # Pipes and devices must be opened directly.
+            yield output
+            return
+        target = target.resolve(strict=True)
+
+    # Follow symlinks, but retain the requested filename for compression.
+    # A private directory lets the native writer create new files with the
+    # normal umask, on the same filesystem as the final destination.
+    with ExitStack() as stack:
+        if existing and hasattr(os, "lockf"):
+            # Preserve the toolkit's POSIX write permission and lock checks.
+            fd = os.open(target, os.O_WRONLY)
+            stack.callback(os.close, fd)
+            os.lockf(fd, os.F_TLOCK, 0)
+        directory = stack.enter_context(TemporaryDirectory(dir=target.parent, prefix=".sdds-"))
+        staged = os.path.join(directory, os.path.basename(output))
+        yield staged
+        if existing:
+            os.chmod(staged, stat.S_IMODE(existing.st_mode))
+        os.replace(staged, target)
 
 
 def _sdds_error(message):
@@ -291,7 +325,6 @@ class SDDS:
 
     def _validate_pages(self, output):
         """Check page and row counts before opening the destination file."""
-        overwrite = os.path.isfile(output)
         page_counts = set()
         for kind, names, definitions, data in (
             ("parameter", self.parameterName, self.parameterDefinition, self.parameterData),
@@ -306,9 +339,8 @@ class SDDS:
                 fixed = kind == "parameter" and definition[5] not in ("", None)
                 if fixed and not len(values):
                     continue  # The header supplies the value on every page.
-                datatype = definition[5 if kind == "array" else 4]
-                if datatype == self.SDDS_ENUM and (fixed or overwrite):
-                    _validate_enum_data(name, kind, definition, values, fixed)
+                if fixed and definition[4] == self.SDDS_ENUM:
+                    _validate_fixed_enum(name, definition, values)
                 page_counts.add(len(values))
         if len(self.arrayDimensions) != len(self.arrayName):
             raise ValueError("Unmatched array names and dimensions.")
@@ -335,8 +367,12 @@ class SDDS:
 
     def save(self, output):
         """Write the dataset in the selected ASCII or binary mode."""
-        output = os.fspath(output)
+        output = os.fsdecode(output)
         pages = self._validate_pages(output)
+        with _output_path(output) as path:
+            self._write_pages(path, pages)
+
+    def _write_pages(self, output, pages):
         with self._dataset(sddsdata.InitializeOutput, self.mode, 1, *self.description, output):
             for kind, names, definitions, define in (
                 ("parameter", self.parameterName, self.parameterDefinition, sddsdata.DefineParameter),
