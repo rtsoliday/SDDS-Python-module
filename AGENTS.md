@@ -18,8 +18,8 @@ This file contains a short tactical summary based on repository evidence. `../ll
 ## Build and test
 - Documented setup/build commands: `python -m pip install soliday.sdds`.
 - Detected build systems: GNU Make.
-- Unknown: no test workflow evidence was found in the inspected files.
-- Likely run commands or operator entry points: `./SDDS-Python-module`.
+- Test the installed package from the repository root with `python -m unittest discover -s tests -v`. The SDDS6 fixtures use the sibling SDDS checkout or `SDDS_ROOT`.
+- After installation, use `import sdds` in Python; see `README.md` and `demo/` for usage examples.
 
 ## Operational warnings
 - Local checkout layout appears significant; avoid casual changes to sibling-repo assumptions or relative paths.
