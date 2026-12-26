@@ -32,7 +32,8 @@ def stage_linux_gsl(package, python):
     search_dirs = [
         prefix / "lib", prefix / "lib64",
         Path("/usr/local/oag/apps/lib/linux-x86_64"), Path("/usr/local/oag/apps/lib"),
-        Path("/usr/lib64"), Path("/usr/lib/x86_64-linux-gnu"), Path("/usr/lib"),
+        Path("/usr/lib64"), Path("/usr/lib/x86_64-linux-gnu"), Path("/lib64"),
+        Path("/usr/lib"), Path("/lib"), Path("/opt/local/lib"), Path("/usr/local/lib"),
     ]
     if "CONDA_PREFIX" in os.environ:
         conda = Path(os.environ["CONDA_PREFIX"])

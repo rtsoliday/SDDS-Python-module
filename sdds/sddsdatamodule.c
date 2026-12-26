@@ -11,6 +11,10 @@
 #include <math.h>
 #include "SDDS.h"
 
+#ifdef Py_GIL_DISABLED
+#error "sddsdata requires a GIL-enabled Python build for the shared SDDS dataset table"
+#endif
+
 #if SDDS_VERSION < 6
 #error "Rebuild the SDDS library and Python module with SDDS 6 or newer"
 #endif
@@ -67,15 +71,26 @@ static int parse_uint32(PyObject *value, void *result)
 /* Initializers zero the target structure, so reusing an open index would
  * abandon its current stream and buffered writes. SDDS_Terminate clears
  * these fields both on normal close and after failed initialization. */
+static int dataset_is_open(const SDDS_DATASET *dataset)
+{
+  return dataset->mode || dataset->layout.fp || dataset->layout.filename;
+}
+
+static PyObject *sddsdata_IsDatasetOpen(PyObject *self, PyObject *args)
+{
+  long fileIndex;
+  if (!PyArg_ParseTuple(args, "O&", parse_dataset_index, &fileIndex))
+    return NULL;
+  return PyBool_FromLong(dataset_is_open(&dataset_f[fileIndex]));
+}
+
 static int parse_unused_dataset_index(PyObject *value, void *result)
 {
   long index;
-  SDDS_DATASET *dataset;
   if (!parse_dataset_index(value, result))
     return 0;
   index = *(long *)result;
-  dataset = &dataset_f[index];
-  if (dataset->mode || dataset->layout.fp || dataset->layout.filename) {
+  if (dataset_is_open(&dataset_f[index])) {
     PyErr_Format(PyExc_RuntimeError, "SDDS dataset %ld is already open. Call Terminate first.", index);
     return 0;
   }
@@ -2210,10 +2225,15 @@ static PyObject* sddsdata_GetParameterDefinition( PyObject* self, PyObject* args
   if (index < 0)
     return PyErr_Format(PyExc_KeyError, "Unknown SDDS parameter '%s'", name);
   d = &dataset_f[fileIndex].layout.parameter_definition[index];
+  /* The Python definition list uses "" for a non-fixed parameter. An
+   * explicitly fixed empty string needs an unambiguous SDDS escape. */
+  const char *fixed = text_or_empty(d->fixed_value);
+  if (d->type == SDDS_STRING && d->fixed_value && !*fixed)
+    fixed = "\\000";
   return Py_BuildValue(d->type == SDDS_ENUM ? "[ssssiss]" : "[ssssis]",
                        text_or_empty(d->symbol), text_or_empty(d->units),
                        text_or_empty(d->description), text_or_empty(d->format_string),
-                       d->type, text_or_empty(d->fixed_value),
+                       d->type, fixed,
                        d->enum_values);
 }
 
@@ -2769,9 +2789,11 @@ static int check_fixed_number(int32_t type, const char *text)
   }
 }
 
+/* Callers snapshot sequences as tuples so __index__ and __float__ callbacks
+ * cannot change the length or replace later elements during conversion. */
 static void *convert_values(PyObject *values, int32_t type, const SDDS_ENUM_DEFINITION *mapping)
 {
-  Py_ssize_t i, count = PySequence_Fast_GET_SIZE(values);
+  Py_ssize_t i, count = PyTuple_GET_SIZE(values);
   int32_t size = SDDS_GetTypeSize(type);
   char *data;
   if (size <= 0) {
@@ -2784,12 +2806,52 @@ static void *convert_values(PyObject *values, int32_t type, const SDDS_ENUM_DEFI
     return NULL;
   }
   for (i = 0; i < count; i++) {
-    if (!convert_value(PySequence_Fast_GET_ITEM(values, i), type, mapping, data + i * size)) {
+    if (!convert_value(PyTuple_GET_ITEM(values, i), type, mapping, data + i * size)) {
       PyMem_Free(data);
       return NULL;
     }
   }
   return data;
+}
+
+/* Fixed parameters appear only in the header. Compare the converted value
+ * to what the toolkit will read, including escapes and numeric enum codes. */
+static int check_fixed_parameter(SDDS_DATASET *dataset, PARAMETER_DEFINITION *d, SDDS_SCALAR *data)
+{
+  SDDS_SCALAR fixed;
+  int matches;
+  if (!SDDS_GetFixedValueParameter(dataset, d->name, &fixed)) {
+    PyErr_Format(PyExc_ValueError, "Cannot decode fixed value for SDDS parameter '%s'", d->name);
+    return 0;
+  }
+  switch (d->type) {
+  case SDDS_STRING:
+    matches = strcmp(fixed.s, data->s) == 0;
+    SDDS_Free((void *)fixed.s);
+    break;
+  case SDDS_FLOAT:
+    matches = fixed.f == data->f || (isnan(fixed.f) && isnan(data->f));
+    break;
+  case SDDS_DOUBLE:
+    matches = fixed.d == data->d || (isnan(fixed.d) && isnan(data->d));
+    break;
+  case SDDS_LONGDOUBLE:
+    /* GetParameter returns a Python double. Accept that representation on
+     * a round trip and keep the full header precision in the dataset. */
+    matches = (double)fixed.ld == (double)data->ld || (isnan(fixed.ld) && isnan(data->ld));
+    break;
+  default:
+    /* The remaining types are fixed-width integers, enum codes and bytes. */
+    matches = memcmp(&fixed, data, SDDS_GetTypeSize(d->type)) == 0;
+    break;
+  }
+  if (!matches) {
+    PyErr_Format(PyExc_ValueError, "Value conflicts with fixed SDDS parameter '%s'", d->name);
+    return 0;
+  }
+  if (SDDS_FLOATING_TYPE(d->type))
+    *data = fixed;
+  return 1;
 }
 
 /** @brief Set a parameter by name or by zero-based index. */
@@ -2812,6 +2874,8 @@ static PyObject* sddsdata_SetParameter( PyObject* self, PyObject* args )
   d = &dataset->layout.parameter_definition[index];
   if (!convert_value(value, d->type, d->enum_definition, &data))
     return NULL;
+  if (d->fixed_value && !check_fixed_parameter(dataset, d, &data))
+    return NULL;
   return PyLong_FromLong(SDDS_SetParameters(dataset, SDDS_SET_BY_INDEX | SDDS_PASS_BY_REFERENCE,
                                             index, (void *)&data, -1));
 }
@@ -2833,10 +2897,10 @@ static PyObject* sddsdata_SetArray( PyObject* self, PyObject* args )
   if (index < 0)
     return NULL;
   d = &dataset->layout.array_definition[index];
-  shape = PySequence_Fast(shape, "Expected a sequence of array dimensions");
+  shape = PySequence_Tuple(shape);
   if (!shape)
     return NULL;
-  if (d->dimensions <= 0 || PySequence_Fast_GET_SIZE(shape) != d->dimensions) {
+  if (d->dimensions <= 0 || PyTuple_GET_SIZE(shape) != d->dimensions) {
     Py_DECREF(shape);
     return PyErr_Format(PyExc_ValueError, "Expected %d array dimensions", d->dimensions);
   }
@@ -2845,12 +2909,15 @@ static PyObject* sddsdata_SetArray( PyObject* self, PyObject* args )
     Py_DECREF(shape);
     return PyErr_NoMemory();
   }
+  values = PySequence_Tuple(values);
+  if (!values)
+    goto done;
   for (i = 0; i < d->dimensions; i++) {
-    if (!PyIndex_Check(PySequence_Fast_GET_ITEM(shape, i))) {
+    if (!PyIndex_Check(PyTuple_GET_ITEM(shape, i))) {
       PyErr_SetString(PyExc_TypeError, "SDDS array dimensions must be integers");
       goto done;
     }
-    length = PyLong_AsLong(PySequence_Fast_GET_ITEM(shape, i));
+    length = PyLong_AsLong(PyTuple_GET_ITEM(shape, i));
     if (PyErr_Occurred())
       goto done;
     if (length < 0 || length > INT32_MAX || (length && elements > INT32_MAX / length)) {
@@ -2860,18 +2927,15 @@ static PyObject* sddsdata_SetArray( PyObject* self, PyObject* args )
     dimensions[i] = (int32_t)length;
     elements *= dimensions[i];
   }
-  values = PySequence_Fast(values, "Expected a sequence of array values");
-  if (!values)
-    goto done;
-  if (PySequence_Fast_GET_SIZE(values) != elements) {
+  if (PyTuple_GET_SIZE(values) != elements) {
     PyErr_Format(PyExc_ValueError, "Array shape requires %d values, got %zd",
-                 elements, PySequence_Fast_GET_SIZE(values));
+                 elements, PyTuple_GET_SIZE(values));
   } else if ((data = convert_values(values, d->type, d->enum_definition))) {
     result = PyLong_FromLong(SDDS_SetArray(dataset, d->name, SDDS_CONTIGUOUS_DATA, data, dimensions));
     PyMem_Free(data);
   }
-  Py_DECREF(values);
 done:
+  Py_XDECREF(values);
   PyMem_Free(dimensions);
   Py_DECREF(shape);
   return result;
@@ -2893,13 +2957,13 @@ static PyObject* sddsdata_SetColumn( PyObject* self, PyObject* args )
   if (index < 0)
     return NULL;
   d = &dataset->layout.column_definition[index];
-  values = PySequence_Fast(values, "Expected a sequence of column values");
+  values = PySequence_Tuple(values);
   if (!values)
     return NULL;
   data = convert_values(values, d->type, d->enum_definition);
   if (data) {
     result = PyLong_FromLong(SDDS_SetColumn(dataset, SDDS_SET_BY_INDEX, data,
-                                           PySequence_Fast_GET_SIZE(values), index));
+                                           PyTuple_GET_SIZE(values), index));
     PyMem_Free(data);
   }
   Py_DECREF(values);
@@ -2985,8 +3049,12 @@ static PyObject *python_value(int32_t type, const void *data, Py_ssize_t i)
     return PyFloat_FromDouble(((const float *)data)[i]);
   case SDDS_DOUBLE:
     return PyFloat_FromDouble(((const double *)data)[i]);
-  case SDDS_LONGDOUBLE:
-    return PyFloat_FromDouble((double)((const long double *)data)[i]);
+  case SDDS_LONGDOUBLE: {
+    long double value = ((const long double *)data)[i];
+    if (isfinite(value) && (fabsl(value) > DBL_MAX || (value != 0 && (double)value == 0)))
+      return PyErr_Format(PyExc_OverflowError, "SDDS_LONGDOUBLE value exceeds Python float range");
+    return PyFloat_FromDouble((double)value);
+  }
   case SDDS_CHARACTER:
     return PyUnicode_FromOrdinal(((const unsigned char *)data)[i]);
   case SDDS_STRING:
@@ -3129,6 +3197,7 @@ static struct module_state _state;
 #endif
 
 static PyMethodDef sddsdata_methods[] = {
+  { "IsDatasetOpen", sddsdata_IsDatasetOpen, METH_VARARGS, "Return whether the SDDS dataset index is in use." },
   { "InitializeInput", sddsdata_InitializeInput, METH_VARARGS },
   { "InitializeAppend", sddsdata_InitializeAppend, METH_VARARGS },
   { "InitializeAppendToPage", sddsdata_InitializeAppendToPage, METH_VARARGS },

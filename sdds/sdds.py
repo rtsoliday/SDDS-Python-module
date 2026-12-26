@@ -15,6 +15,7 @@ import os
 import re
 import stat
 import sys
+import sysconfig
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from math import prod
@@ -26,12 +27,10 @@ from typing import Any, Mapping, Optional, Union
 
 def _load_sddsdata_module():
     name = f"{__package__}.sddsdata" if __package__ else "sddsdata"
+    if sys.implementation.name != "cpython" or sysconfig.get_config_var("Py_GIL_DISABLED"):
+        raise ImportError("The SDDS extension requires standard CPython with the GIL.")
     if sys.platform == "win32":
-        import sysconfig
-
         package_dir = Path(__file__).resolve().parent
-        if sys.implementation.name != "cpython" or sysconfig.get_config_var("Py_GIL_DISABLED"):
-            raise ImportError("The Windows SDDS extension requires standard CPython with the GIL.")
         if any(package_dir.glob("sddsdata[0-9]*.pyd")):
             # The files are ABI-specific, but all export PyInit_sddsdata.
             binary = package_dir / f"sddsdata{sys.version_info.minor}.pyd"
@@ -50,7 +49,7 @@ if sys.platform == "win32":
     _dll_directory = os.add_dll_directory(str(Path(__file__).resolve().parent))
 
 sddsdata = _load_sddsdata_module()
-if not hasattr(sddsdata, "ParseEnumValues"):
+if not hasattr(sddsdata, "IsDatasetOpen") or not hasattr(sddsdata, "ParseEnumValues"):
     raise ImportError("Rebuild the sddsdata extension with the SDDS 6 headers and libraries.")
 
 
@@ -223,14 +222,14 @@ class SDDS:
         if index is None:
             # Automatically assign an unused index
             for i in range(self._max_index + 1):
-                if i not in self._used_indices:
+                if i not in self._used_indices and not sddsdata.IsDatasetOpen(i):
                     self.index = i
                     self._used_indices.add(i)
                     break
             else:
                 raise ValueError("All SDDS indices are in use. Cannot create a new SDDS object.")
         elif isinstance(index, int) and 0 <= index <= self._max_index:
-            if index in self._used_indices:
+            if index in self._used_indices or sddsdata.IsDatasetOpen(index):
                 raise ValueError(f"Index {index} is already in use.")
             self.index = index
             self._used_indices.add(index)
@@ -293,37 +292,52 @@ class SDDS:
 
     def _load(self, input, read_page, *args):
         with self._dataset(sddsdata.InitializeInput, os.fspath(input)):
-            self.mode = sddsdata.GetMode(self.index)
-            self.description = sddsdata.GetDescription(self.index)
-            self.parameterName = sddsdata.GetParameterNames(self.index)
-            self.arrayName = sddsdata.GetArrayNames(self.index)
-            self.columnName = sddsdata.GetColumnNames(self.index)
+            mode = sddsdata.GetMode(self.index)
+            description = sddsdata.GetDescription(self.index)
+            parameter_name = sddsdata.GetParameterNames(self.index)
+            array_name = sddsdata.GetArrayNames(self.index)
+            column_name = sddsdata.GetColumnNames(self.index)
 
-            self.parameterDefinition = [sddsdata.GetParameterDefinition(self.index, name) for name in self.parameterName]
-            self.arrayDefinition = [sddsdata.GetArrayDefinition(self.index, name) for name in self.arrayName]
-            self.columnDefinition = [sddsdata.GetColumnDefinition(self.index, name) for name in self.columnName]
+            parameter_definition = [sddsdata.GetParameterDefinition(self.index, name) for name in parameter_name]
+            array_definition = [sddsdata.GetArrayDefinition(self.index, name) for name in array_name]
+            column_definition = [sddsdata.GetColumnDefinition(self.index, name) for name in column_name]
 
-            self.parameterData = [[] for _ in self.parameterName]
-            self.arrayData = [[] for _ in self.arrayName]
-            self.arrayDimensions = [[] for _ in self.arrayName]
-            self.columnData = [[] for _ in self.columnName]
-            self.loaded_pages = 0
+            parameter_data = [[] for _ in parameter_name]
+            array_data = [[] for _ in array_name]
+            array_dimensions = [[] for _ in array_name]
+            column_data = [[] for _ in column_name]
+            loaded_pages = 0
             while True:
                 page = read_page(self.index, *args)
                 if page == -1:  # A layout without pages is also a valid dataset.
                     break
                 if page <= 0:
-                    raise _sdds_error(f"Unable to read SDDS page {self.loaded_pages + 1}.")
-                for i, values in enumerate(self.parameterData):
+                    raise _sdds_error(f"Unable to read SDDS page {loaded_pages + 1}.")
+                for i, values in enumerate(parameter_data):
                     values.append(sddsdata.GetParameter(self.index, i))
-                for i, values in enumerate(self.arrayData):
+                for i, values in enumerate(array_data):
                     values.append(sddsdata.GetArray(self.index, i))
-                    self.arrayDimensions[i].append(sddsdata.GetArrayDimensions(self.index, i))
+                    array_dimensions[i].append(sddsdata.GetArrayDimensions(self.index, i))
                 rows = sddsdata.RowCount(self.index)
-                for i, values in enumerate(self.columnData):
+                for i, values in enumerate(column_data):
                     values.append(sddsdata.GetColumn(self.index, i) if rows else [])
-                self.loaded_pages += 1
-            self._page_count_hint = self.loaded_pages
+                loaded_pages += 1
+
+        # A failed page conversion or close must not expose a partial dataset.
+        self.mode = mode
+        self.description = description
+        self.parameterName = parameter_name
+        self.arrayName = array_name
+        self.columnName = column_name
+        self.parameterDefinition = parameter_definition
+        self.arrayDefinition = array_definition
+        self.columnDefinition = column_definition
+        self.parameterData = parameter_data
+        self.arrayData = array_data
+        self.arrayDimensions = array_dimensions
+        self.columnData = column_data
+        self.loaded_pages = loaded_pages
+        self._page_count_hint = loaded_pages
 
     def _validate_pages(self, output):
         """Check page and row counts before opening the destination file."""
@@ -379,6 +393,19 @@ class SDDS:
         pages = self._validate_pages(output)
         with _output_path(output) as path:
             self._write_pages(path, pages)
+            if path != output:
+                # Without enums the toolkit may emit an SDDS1–5 header. A
+                # long SDDS6 definition can exceed the legacy reader's limit
+                # even when the write and close both succeeded. Read only
+                # the staged layout before replacing the destination.
+                try:
+                    with self._dataset(sddsdata.InitializeInput, path):
+                        pass
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Cannot save {output!r}: the output header is unreadable. "
+                        "Check for long field descriptions or other unsupported metadata."
+                    ) from exc
 
     def _write_pages(self, output, pages):
         with self._dataset(sddsdata.InitializeOutput, self.mode, 1, *self.description, output):
@@ -398,8 +425,8 @@ class SDDS:
                 if sddsdata.StartPage(self.index, rows) != 1:
                     raise _sdds_error("Failed to start SDDS page.")
                 for i, values in enumerate(self.parameterData):
-                    if self.parameterDefinition[i][5] not in ("", None):
-                        continue
+                    if not len(values):
+                        continue  # A fixed parameter may omit all page values.
                     if sddsdata.SetParameter(self.index, i, values[page]) != 1:
                         raise _sdds_error(f"Failed to set parameter {self.parameterName[i]!r}.")
                 for i, values in enumerate(self.arrayData):

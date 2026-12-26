@@ -80,6 +80,9 @@ fields do not accept format strings or nonzero field lengths.
 A binary layout with no pages loads with `pageCount() == 0`. In ASCII, a
 layout with only fixed parameters or no fields represents one page. Use
 binary mode to preserve other page counts for these layouts.
+A page value supplied for a fixed parameter must agree with the header.
+Use `r"\000"` for a fixed empty string. An empty definition string
+means the parameter is supplied on each page.
 Fixed integer values must fit their declared type. For
 `SDDS_CHARACTER`, use one character with a code point from 0 through 255.
 
@@ -88,9 +91,15 @@ convert enums explicitly with `sddscast` or use primitive fields. Files without
 enums retain the toolkit's usual minimum format version. The toolkit writes
 `.xz` and `.lzma` files in binary mode. Use ASCII for `SDDS_LONGDOUBLE` on
 Windows and Apple Silicon, where the native 80-bit binary format is unavailable.
+Python returns these values as ordinary double-precision floats. Reading a
+finite extended value that would become infinity or underflow to zero raises
+an OverflowError.
 
 `SDDS.save()` and `write()` write regular files to a temporary location in
-the destination directory and replace the file after a successful close.
+the destination directory and check that the closed file's header can be
+read before replacing the file. Without enums, long definitions can exceed
+the legacy header limit. In this case saving raises a ValueError and preserves
+the original. A failed load also leaves the previous dataset unchanged.
 This requires write access to that directory. Saving through a symbolic link
 updates its target. Hard links to the old file retain the old contents.
 Pipes and devices are written directly.

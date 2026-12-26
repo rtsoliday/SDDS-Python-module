@@ -2,6 +2,7 @@
 
 from enum import IntEnum
 import gzip
+import math
 from pathlib import Path
 import tempfile
 import unittest
@@ -17,14 +18,19 @@ class TestNativeValues(unittest.TestCase):
         self.filename = str(Path(folder.name) / "test.sdds")
         self.index = 980
 
-    def start_output(self):
-        self.assertEqual(sddsdata.InitializeOutput(self.index, sdds.SDDS_BINARY, 1, "", "", self.filename), 1)
+    def start_output(self, mode=sdds.SDDS_BINARY):
+        self.assertEqual(sddsdata.InitializeOutput(self.index, mode, 1, "", "", self.filename), 1)
         self.addCleanup(sddsdata.Terminate, self.index)
 
     def test_active_index_cannot_be_reinitialized(self):
         other = Path(self.filename).with_name("other.sdds")
         other.write_bytes(b"original")
+        for index in (-1, 1001):
+            with self.assertRaises(IndexError):
+                sddsdata.IsDatasetOpen(index)
+        self.assertIs(sddsdata.IsDatasetOpen(self.index), False)
         self.start_output()
+        self.assertIs(sddsdata.IsDatasetOpen(self.index), True)
         for initializer, args in [
             (sddsdata.InitializeInput, (str(other),)),
             (sddsdata.InitializeOutput, (sdds.SDDS_BINARY, 1, "", "", str(other))),
@@ -42,9 +48,12 @@ class TestNativeValues(unittest.TestCase):
         self.assertEqual(sddsdata.SetColumn(self.index, 0, [42]), 1)
         self.assertEqual(sddsdata.WritePage(self.index), 1)
         self.assertEqual(sddsdata.Terminate(self.index), 1)
+        self.assertIs(sddsdata.IsDatasetOpen(self.index), False)
         self.assertEqual(sddsdata.InitializeInput(self.index, str(other)), 0)
         sddsdata.ClearErrors()
+        self.assertIs(sddsdata.IsDatasetOpen(self.index), False)
         self.assertEqual(sddsdata.InitializeInput(self.index, self.filename), 1)
+        self.assertIs(sddsdata.IsDatasetOpen(self.index), True)
         self.assertEqual(sddsdata.ReadPage(self.index), 1)
         self.assertEqual(sddsdata.GetColumn(self.index, 0), [42])
 
@@ -100,6 +109,69 @@ class TestNativeValues(unittest.TestCase):
                 for i, (_, value) in enumerate(values):
                     self.assertEqual(loaded.getParameterValue(f"v{i}"), value)
                 loaded.save(self.filename)
+
+    def test_fixed_parameter_assignment_must_match_decoded_header(self):
+        self.start_output(sdds.SDDS_ASCII)
+        i = self.index
+        cases = [
+            # Type, header value, matching assignment, conflicting assignment.
+            (sdds.SDDS_SHORT, "-32768", -32768, 0),
+            (sdds.SDDS_USHORT, 65535, 65535, 1),
+            (sdds.SDDS_LONG, "007", 7, 8),
+            (sdds.SDDS_ULONG, 2**32 - 1, 2**32 - 1, 2**32 - 2),
+            (sdds.SDDS_LONG64, -(2**63), -(2**63), -(2**63) + 1),
+            (sdds.SDDS_ULONG64, 2**64 - 1, 2**64 - 1, 2**64 - 2),
+            (sdds.SDDS_CHARACTER, r"\377", "ÿ", "y"),
+            (sdds.SDDS_STRING, r"two\nwords", "two\nwords", "two words"),
+            (sdds.SDDS_ENUM, 0, "OFF", "ON"),
+            (sdds.SDDS_FLOAT, "0.1", 0.1, 0.2),
+            (sdds.SDDS_DOUBLE, "-0.0", 0.0, 1.0),
+            (sdds.SDDS_LONGDOUBLE, "1.0000000000000000001", 1.0, 1.25),
+        ]
+        for kind in (sdds.SDDS_FLOAT, sdds.SDDS_DOUBLE, sdds.SDDS_LONGDOUBLE):
+            cases.append((kind, "nan", math.nan, 0.0))
+        for n, (kind, fixed, _, _) in enumerate(cases):
+            mapping = "0:OFF,1:ON" if kind == sdds.SDDS_ENUM else None
+            self.assertEqual(sddsdata.DefineParameter(i, f"p{n}", "", "", "", "", kind, fixed, mapping), n)
+        self.assertEqual(sddsdata.WriteLayout(i), 1)
+        self.assertEqual(sddsdata.StartPage(i, 0), 1)
+        for n, (kind, fixed, match, conflict) in enumerate(cases):
+            with self.subTest(kind=kind, fixed=fixed):
+                self.assertEqual(sddsdata.SetParameter(i, n, match), 1)
+                with self.assertRaisesRegex(ValueError, f"fixed.*p{n}"):
+                    sddsdata.SetParameter(i, f"p{n}", conflict)
+                actual = sddsdata.GetParameter(i, n)
+                if fixed == "nan":
+                    self.assertTrue(math.isnan(actual))
+                elif kind == sdds.SDDS_FLOAT:
+                    self.assertAlmostEqual(actual, match)
+                else:
+                    self.assertEqual(actual, 0 if kind == sdds.SDDS_ENUM else match)
+
+    def test_column_and_array_conversions_snapshot_mutable_lists(self):
+        class UpdateNext:
+            def __init__(self, target):
+                self.target = target
+
+            def __index__(self):
+                self.target[1] = 99
+                return 1
+
+        self.start_output()
+        i = self.index
+        self.assertEqual(sddsdata.DefineSimpleColumn(i, "x", "", sdds.SDDS_LONG), 1)
+        self.assertEqual(sddsdata.DefineSimpleArray(i, "a", "", sdds.SDDS_LONG, 2), 1)
+        self.assertEqual(sddsdata.WriteLayout(i), 1)
+        self.assertEqual(sddsdata.StartPage(i, 2), 1)
+        column, array, shape = [None, 2], [None, 3], [None, 2]
+        for source in (column, array, shape):
+            source[0] = UpdateNext(source)
+        self.assertEqual(sddsdata.SetColumn(i, "x", column), 1)
+        self.assertEqual(sddsdata.SetArray(i, "a", array, shape), 1)
+        self.assertEqual(sddsdata.GetColumn(i, "x"), [1, 2])
+        self.assertEqual(sddsdata.GetArray(i, "a"), [1, 3])
+        self.assertEqual(sddsdata.GetArrayDimensions(i, "a"), [1, 2])
+        self.assertEqual([source[1] for source in (column, array, shape)], [99, 99, 99])
 
     def test_float_overflow_is_not_written_as_infinity(self):
         self.start_output()

@@ -105,16 +105,31 @@ class PackagingTests(unittest.TestCase):
 
     @patch("subprocess.run")
     @patch("subprocess.check_output")
+    def test_gsl_prefers_absolute_link(self, query, run):
+        self.stage.mkdir()
+        (self.stage / "sddsdata.so").touch()
+        native = self.root / "libgsl.so.27"
+        native.write_bytes(b"native")
+        packaging = self.root / "packaging"
+        packaging.mkdir()
+        (packaging / native.name).write_bytes(b"packaging")
+        query.side_effect = [str(native) + "\n", native.name + "\n", "libc.so.6\n"]
+        self.assertEqual(build.bundle_linux_gsl(self.stage, [packaging]), [native.name])
+        self.assertEqual((self.stage / native.name).read_bytes(), b"native")
+
+    @patch("subprocess.run")
+    @patch("subprocess.check_output")
     def test_gsl_requires_matching_soname(self, query, run):
         self.stage.mkdir()
         ext = self.stage / "sddsdata.so"
         ext.touch()
         (self.root / "libgsl.so.23").touch()
         (self.root / "libgslcblas.so.0").touch()
-        query.side_effect = ["/lib64/libgsl.so.23\n", "libgsl.so.27\n"]
+        missing = str(self.root / "missing/libgsl.so.23")
+        query.side_effect = [missing + "\n", "libgsl.so.27\n"]
         with self.assertRaisesRegex(FileNotFoundError, "libgsl.so.23"):
             build.bundle_linux_gsl(self.stage, [self.root])
-        run.assert_any_call(["patchelf", "--replace-needed", "/lib64/libgsl.so.23",
+        run.assert_any_call(["patchelf", "--replace-needed", missing,
                              "libgsl.so.23", ext], check=True)
         self.assertFalse((self.stage / "libgsl.so.23").exists())
         query.side_effect = ["libgsl.so.23\nlibc.so.6\n", "libgsl.so.23\n",

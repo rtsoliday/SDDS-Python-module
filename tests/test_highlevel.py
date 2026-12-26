@@ -1,5 +1,7 @@
 """High-level SDDS read/write edge cases."""
 
+import gzip
+import lzma
 import os
 import stat
 import struct
@@ -79,6 +81,108 @@ class TestHighLevel(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     data.save(self.path)
                 self.assertEqual(self.path.read_bytes(), b"original")
+
+    def test_long_sdds6_description_survives_rejected_legacy_overwrite(self):
+        # Enum-free output would use a legacy header with a 1024-byte line limit.
+        description = "x" * 4096
+        source = (f'SDDS6\n&column name=x, type=long, description="{description}" &end\n'
+                  '&data mode=ascii &end\n1\n42\n').encode("ascii")
+        for suffix, original in ((".sdds", source), (".sdds.gz", gzip.compress(source)),
+                                 (".sdds.xz", lzma.compress(source))):
+            path = self.path.with_suffix(suffix)
+            with self.subTest(suffix=suffix):
+                path.write_bytes(original)
+                data = sdds.load(path)
+                self.assertEqual(data.columnDefinition[0][2], description)
+                self.assertEqual(data.getColumnValueList("x"), [42])
+                with self.assertRaises(ValueError):
+                    data.save(path)
+                self.assertEqual(path.read_bytes(), original)
+                structured = sdds.read(path)
+                self.assertEqual(structured.definitions["x"].description, description)
+                with self.assertRaises(ValueError):
+                    sdds.write(structured, path)
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_fixed_empty_string_stays_fixed(self):
+        for column in (b"type=long", b'type=enum, enum_values="0:OFF"'):
+            self.path.write_bytes(b'SDDS6\n&parameter name=p, type=string, fixed_value="" &end\n'
+                                  b'&column name=x, ' + column + b' &end\n&data mode=ascii &end\n1\n0\n')
+            data = sdds.read(self.path)
+            self.assertEqual(data.values["p"], [""])
+            self.assertEqual(data.definitions["p"].fixed_value, r"\000")
+            sdds.write(data, self.path)
+            self.assertIn(b"fixed_value=", self.path.read_bytes())
+            self.assertEqual(sdds.read(self.path).values, data.values)
+            data.values["p"] = ["changed"]
+            with self.assertRaises(ValueError):
+                sdds.write(data, self.path)
+
+    def test_fixed_numeric_conflict_preserves_existing_file(self):
+        original = (b"SDDS1\n&parameter name=p, type=long, fixed_value=7 &end\n"
+                    b"&column name=x, type=long &end\n&data mode=ascii &end\n1\n10\n1\n20\n")
+        self.path.write_bytes(original)
+        data = sdds.load(self.path)
+        data.setParameterValue("p", 8, page=2)
+        with self.assertRaises(ValueError):
+            data.save(self.path)
+        self.assertEqual(self.path.read_bytes(), original)
+        structured = sdds.read(self.path)
+        structured.values["p"][1] = 8
+        with self.assertRaises(ValueError):
+            sdds.write(structured, self.path)
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_matching_fixed_values_round_trip(self):
+        data = sdds.SDDS()
+        for name, kind, value in (("scale", sdds.SDDS_FLOAT, 0.1),
+                                  ("count", sdds.SDDS_SHORT, -32768),
+                                  ("marker", sdds.SDDS_CHARACTER, "\n"),
+                                  ("label", sdds.SDDS_STRING, "two words")):
+            data.defineParameter(name, type=kind, fixedValue=value)
+            data.setParameterValue(name, value)
+        for mode in (sdds.SDDS_ASCII, sdds.SDDS_BINARY):
+            with self.subTest(mode=mode):
+                data.mode = mode
+                data.save(self.path)
+                structured = sdds.read(self.path)
+                self.assertAlmostEqual(structured.values["scale"][0], 0.1)
+                self.assertEqual(structured.values["count"], [-32768])
+                self.assertEqual(structured.values["marker"], ["\n"])
+                self.assertEqual(structured.values["label"], ["two words"])
+                sdds.write(structured, self.path)
+                again = sdds.read(self.path)
+                self.assertEqual(again.values, structured.values)
+                self.assertEqual(again.definitions, structured.definitions)
+
+    def test_failed_second_page_preserves_loaded_dataset(self):
+        self.path.write_bytes(b"SDDS1\n&column name=x, type=long, units=mm &end\n"
+                              b"&data mode=ascii &end\n1\n10\n1\n20\n")
+        broken = self.path.with_name("broken.sdds")
+        broken.write_bytes(b'SDDS6\n&column name=c, type=enum, enum_values="0:OFF" &end\n'
+                           b'&data mode=ascii &end\n1\n0\n2\n0\n42\n')
+        data = sdds.load(self.path)
+        for reader, args in ((data.load, ()), (data.loadSparse, (2, 0)), (data.loadLastRows, (1,))):
+            with self.subTest(reader=reader.__name__):
+                with self.assertRaisesRegex(ValueError, "page 2"):
+                    reader(broken, *args)
+                self.assertEqual(data.pageCount(), 2)
+                self.assertEqual(data.getColumnNames(), ["x"])
+                self.assertEqual(data.getColumnUnits("x"), "mm")
+                self.assertEqual(data.getColumnValueLists("x"), [[10], [20]])
+
+    def test_automatic_index_skips_open_native_dataset(self):
+        self.path.write_bytes(b"SDDS1\n&column name=x, type=long &end\n&data mode=ascii &end\n1\n42\n")
+        native = sdds.sddsdata
+        self.assertEqual(native.InitializeInput(0, str(self.path)), 1)
+        try:
+            data = sdds.load(self.path)
+            self.assertNotEqual(data.index, 0)
+            self.assertEqual(data.getColumnValueList("x"), [42])
+            self.assertEqual(native.ReadPage(0), 1)
+            self.assertEqual(native.GetColumn(0, "x"), [42])
+        finally:
+            native.Terminate(0)
 
     def test_duplicate_names_within_kind(self):
         data = sdds.SDDS()
@@ -225,6 +329,17 @@ class TestHighLevel(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SDDS_LONGDOUBLE"):
                 data.save(self.path)
             self.assertEqual(sdds.load(self.path).mode, sdds.SDDS_ASCII)
+
+    def test_longdouble_python_float_range(self):
+        # Extended precision is available on x86 Linux and Intel Macs.
+        if sdds.sddsdata.GetTypeSize(sdds.SDDS_LONGDOUBLE) <= 8:
+            self.skipTest("No extended long double on this platform")
+        for literal in (b"1e400", b"-1e-400"):
+            with self.subTest(literal=literal):
+                self.path.write_bytes(b"SDDS4\n&column name=x, type=longdouble &end\n"
+                                      b"&data mode=ascii &end\n1\n" + literal + b"\n")
+                with self.assertRaisesRegex(OverflowError, "float range"):
+                    sdds.read(self.path)
 
     def test_fixed_enum_page_values_must_match_header(self):
         data = sdds.SDDS()

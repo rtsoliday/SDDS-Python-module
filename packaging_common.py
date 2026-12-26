@@ -63,7 +63,7 @@ def linux_gsl_dependencies(binary):
         if name.startswith(("libgsl.so.", "libgslcblas.so.")):
             if dependency != name:
                 subprocess.run(["patchelf", "--replace-needed", dependency, name, binary], check=True)
-            names.append(name)
+            names.append(Path(dependency))
     return names
 
 
@@ -76,11 +76,16 @@ def bundle_linux_gsl(package, search_dirs):
         dependencies = linux_gsl_dependencies(binary)
         if dependencies:
             subprocess.run(["patchelf", "--set-rpath", "$ORIGIN", binary], check=True)
-        for name in dependencies:
+        for dependency in dependencies:
+            name = dependency.name
             if name in files:
                 continue
-            for directory in search_dirs:
-                candidate = directory / name
+            # Prefer the native linker's exact input, even when an unrelated
+            # packaging interpreter provides a library with the same SONAME.
+            candidates = [directory / name for directory in search_dirs]
+            if dependency.is_absolute():
+                candidates.insert(0, dependency)
+            for candidate in candidates:
                 if not candidate.is_file():
                     continue
                 soname = subprocess.check_output(["patchelf", "--print-soname", candidate], text=True)
