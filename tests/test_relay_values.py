@@ -7,12 +7,18 @@ import os
 import struct
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 import sdds
 
 
 FORMATS = ((".sdds", bytes), (".sdds.gz", gzip.compress), (".sdds.xz", lzma.compress))
+LONG_HEADER = b"SDDS1\n!# little-endian\n&column name=x,type=long &end\n&data mode=binary &end\n"
+
+
+def long_page(rows):
+    return struct.pack("<i", rows) + struct.pack("<i", 3) * rows
 
 
 def binary_value(kind, dtype, endian, value, column_major=False):
@@ -129,3 +135,50 @@ class TestRelayValues(unittest.TestCase):
                                     value = -expected if negative else expected
                                     self.assertEqual(sdds.read(path).values["x"],
                                                      [value if kind == "parameter" else [value]])
+
+    def test_binary_gzip_trailer_and_crc(self):
+        path = self.path.with_suffix(".sdds.gz")
+        for rows in (1, 65534, 65535, 65536, 131071):
+            whole = gzip.compress(LONG_HEADER + long_page(rows))
+            path.write_bytes(whole)
+            self.assertEqual(sdds.read(path).values["x"], [[3] * rows])
+            for cut in (1, 4, 8):
+                path.write_bytes(whole[:-cut])
+                with self.subTest(rows=rows, cut=cut), self.assertRaises(ValueError):
+                    sdds.read(path)
+            path.write_bytes(whole[:-8] + bytes([whole[-8] ^ 1]) + whole[-7:])
+            with self.subTest(rows=rows, crc=True), self.assertRaises(ValueError):
+                sdds.read(path)
+
+    def test_binary_gzip_missing_page_at_buffer_boundary(self):
+        path = self.path.with_suffix(".sdds.gz")
+        for counts in ((1,), (65535,), (131071,), (32766, 32767), (32767, 32767), (32767, 32768)):
+            # Include every four-byte row count when aligning to the 256 KiB buffer.
+            compressor = zlib.compressobj(wbits=31)
+            payload = LONG_HEADER + b"".join(map(long_page, counts))
+            prefix = compressor.compress(payload) + compressor.flush(zlib.Z_SYNC_FLUSH)
+            whole = prefix + compressor.compress(struct.pack("<iii", 2, 4, 5)) + compressor.flush()
+            path.write_bytes(whole)
+            self.assertEqual(sdds.read(path).values["x"], [[3] * n for n in counts] + [[4, 5]])
+            path.write_bytes(prefix)
+            for reader, args in ((sdds.read, ()), (sdds.loadSparse, (1000, 0)), (sdds.loadLastRows, (1,))):
+                with self.subTest(counts=counts, reader=reader.__name__), self.assertRaises(ValueError):
+                    reader(path, *args)
+            native = sdds.sddsdata
+            native.ClearErrors()
+            # A decoder can reject a partial member while opening the header.
+            if not native.InitializeInput(4, str(path)):
+                self.assertTrue(native.GetErrorMessages())
+                self.assertFalse(native.IsDatasetOpen(4))
+                native.ClearErrors()
+                continue
+            try:
+                for _ in range(len(counts) + 1):
+                    page = native.ReadPage(4)
+                    if page <= 0:
+                        break
+                self.assertEqual(page, 0, "truncation must not be reported as clean EOF")
+                self.assertTrue(native.GetErrorMessages())
+            finally:
+                native.Terminate(4)
+                native.ClearErrors()
