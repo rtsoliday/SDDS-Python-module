@@ -1,4 +1,4 @@
-"""ASCII line boundaries and comment escapes."""
+"""ASCII line boundaries, comment escapes, and legacy metadata round trips."""
 
 import gzip
 import lzma
@@ -80,3 +80,24 @@ class TestAsciiLines(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         sdds.read(path)
                     self.assertEqual(path.read_bytes(), original)
+
+    def test_whitespace_survives_legacy_rewrite(self):
+        metadata = b', symbol=" ", units="\t", description=" \t "'
+        wire = (b'SDDS6\n&description text=" ", contents="   " &end\n'
+                b'&parameter name=p, type=long' + metadata + b' &end\n'
+                b'&array name=a, type=long' + metadata + b', group_name="  " &end\n'
+                b'&column name=c, type=long' + metadata + b' &end\n'
+                b'&data mode=ascii &end\n11\n1\n22\n1\n33\n')
+        for path in self.fixtures(wire):
+            with self.subTest(path=path):
+                original = sdds.read(path)
+                self.assertEqual(original.description.text, " ")
+                self.assertEqual(original.description.contents, "   ")
+                for field in original.definitions.values():
+                    self.assertEqual((field.symbol, field.units, field.description), (" ", "\t", " \t "))
+                self.assertEqual(original.definitions["a"].group_name, "  ")
+                sdds.write(original, path)
+                saved = sdds.read(path)
+                self.assertEqual(saved.description, original.description)
+                self.assertEqual(saved.definitions, original.definitions)
+                self.assertEqual(saved.values, original.values)
