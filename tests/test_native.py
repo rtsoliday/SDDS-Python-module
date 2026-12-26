@@ -158,3 +158,22 @@ class TestNativeValues(unittest.TestCase):
                 loaded = sdds.load(self.filename)
                 self.assertEqual(loaded.parameterData, [[c] for c in escapes.values()])
                 loaded.save(self.filename)
+
+    def test_invalid_later_row_value_leaves_entire_row_unchanged(self):
+        self.start_output()
+        i = self.index
+        self.assertEqual(sddsdata.DefineSimpleColumn(i, "name", "", sdds.SDDS_STRING), 1)
+        self.assertEqual(sddsdata.DefineSimpleColumn(i, "x", "", sdds.SDDS_SHORT), 1)
+        self.assertEqual(sddsdata.DefineSimpleColumn(i, "state", "", sdds.SDDS_ENUM, "0:OFF,1:ON"), 1)
+        self.assertEqual(sddsdata.WriteLayout(i), 1)
+        self.assertEqual(sddsdata.StartPage(i, 2), 1)
+        self.assertEqual(sddsdata.SetRowValues(i, 0, ["name", "雪", 1, 9, "state", "ON"]), 1)
+        for key, value, error in [("state", 2, ValueError), ("x", 32768, OverflowError),
+                                  ("missing", 1, KeyError)]:
+            for row in (0, 1):
+                with self.subTest(key=key, row=row), self.assertRaises(error):
+                    sddsdata.SetRowValues(i, row, ["name", "changed", "x", 11, key, value])
+                self.assertEqual(sddsdata.RowCount(i), 1)
+                self.assertEqual(sddsdata.GetColumn(i, "name"), ["雪"])
+                self.assertEqual(sddsdata.GetColumn(i, "x"), [9])
+                self.assertEqual(sddsdata.GetColumn(i, "state"), [1])

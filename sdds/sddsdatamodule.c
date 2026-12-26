@@ -2902,36 +2902,51 @@ static PyObject* sddsdata_SetRowValues( PyObject* self, PyObject* args )
   int32_t index;
   SDDS_DATASET *dataset;
   COLUMN_DEFINITION *d;
-  SDDS_SCALAR data;
+  struct {
+    int32_t index;
+    SDDS_SCALAR data;
+  } *cells = NULL;
   if (!PyArg_ParseTuple(args, "O&LO", parse_dataset_index, &fileIndex, &row, &values))
     return NULL;
   dataset = &dataset_f[fileIndex];
   if (row < 0 || row < dataset->first_row_in_mem)
     return PyErr_Format(PyExc_IndexError, "SDDS row number precedes the current table");
-  values = PySequence_Fast(values, "Expected a sequence of column/value pairs");
+  /* Keep borrowed UTF-8 pointers alive through all conversions, even when a
+   * later value's __index__ or __float__ modifies the original list. */
+  values = PySequence_Tuple(values);
   if (!values)
     return NULL;
-  count = PySequence_Fast_GET_SIZE(values);
+  count = PyTuple_GET_SIZE(values);
   if (count % 2) {
     PyErr_SetString(PyExc_ValueError, "Expected a value for each column");
     goto done;
   }
-  for (i = 0; i < count; i += 2) {
-    index = field_index(dataset, PySequence_Fast_GET_ITEM(values, i), dataset->layout.n_columns,
+  /* Validate the entire request before modifying any cells or the row count. */
+  count /= 2;
+  if (count && !(cells = PyMem_Calloc((size_t)count, sizeof(*cells)))) {
+    PyErr_NoMemory();
+    goto done;
+  }
+  for (i = 0; i < count; i++) {
+    index = field_index(dataset, PyTuple_GET_ITEM(values, 2 * i), dataset->layout.n_columns,
                         SDDS_GetColumnIndex);
     if (index < 0)
       goto done;
+    cells[i].index = index;
     d = &dataset->layout.column_definition[index];
-    if (!convert_value(PySequence_Fast_GET_ITEM(values, i + 1), d->type, d->enum_definition, &data))
+    if (!convert_value(PyTuple_GET_ITEM(values, 2 * i + 1), d->type, d->enum_definition, &cells[i].data))
       goto done;
+  }
+  for (i = 0; i < count; i++) {
     if (!SDDS_SetRowValues(dataset, SDDS_SET_BY_INDEX | SDDS_PASS_BY_REFERENCE, row,
-                           index, (void *)&data, -1)) {
+                           cells[i].index, (void *)&cells[i].data, -1)) {
       result = PyLong_FromLong(0);
       goto done;
     }
   }
   result = PyLong_FromLong(1);
 done:
+  PyMem_Free(cells);
   Py_DECREF(values);
   return result;
 }
