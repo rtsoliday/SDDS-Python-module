@@ -3,6 +3,7 @@
 import gzip
 import lzma
 import math
+import os
 import struct
 import tempfile
 import unittest
@@ -20,6 +21,12 @@ def binary_value(kind, dtype, endian, value, column_major=False):
               f"&data mode=binary,endian={endian},column_major_order={int(column_major)} &end\n")
     return (header.encode() + struct.pack(order + "i", int(kind == "column"))
             + (struct.pack(order + "i", 1) if kind == "array" else b"") + value)
+
+
+def x87(significand, power, negative, endian):
+    # The SDDS byte swap reverses the first twelve bytes of the padded slot.
+    raw = struct.pack("<QH6x", significand, (16383 + power) | (negative << 15))
+    return raw if endian == "little" else raw[:12][::-1] + raw[12:]
 
 
 class TestRelayValues(unittest.TestCase):
@@ -100,3 +107,25 @@ class TestRelayValues(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "NUL"):
                         sdds.read(path)
                     self.assertEqual(path.read_bytes(), original)
+
+    @unittest.skipIf("SDDS_LONGDOUBLE_64BITS" in os.environ, "Requires the padded x87 wire format")
+    def test_padded_longdouble_range_and_rounding(self):
+        cases = (
+            (1 << 63, 3, 8.0), (1 << 63, 1200, None), (1 << 63, -1200, None),
+            ((3 << 62) - 1, -1074, 5e-324), ((1 << 63) + 1, -1075, 5e-324),
+        )
+        for endian in ("little", "big"):
+            for kind, major in (("column", False), ("column", True), ("array", False), ("parameter", False)):
+                for significand, power, expected in cases:
+                    for negative in (False, True):
+                        raw = x87(significand, power, negative, endian)
+                        for path in self.fixtures(binary_value(kind, "longdouble", endian, raw, major)):
+                            with self.subTest(endian=endian, kind=kind, major=major, path=path,
+                                              power=power, negative=negative):
+                                if expected is None:
+                                    with self.assertRaisesRegex(OverflowError, "SDDS_LONGDOUBLE"):
+                                        sdds.read(path)
+                                else:
+                                    value = -expected if negative else expected
+                                    self.assertEqual(sdds.read(path).values["x"],
+                                                     [value if kind == "parameter" else [value]])
