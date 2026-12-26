@@ -149,7 +149,7 @@ def _sdds_error(message):
     # The toolkit reports scanner failures through its error stack. Match
     # the exception raised by the extension on wider long double platforms.
     details = "".join(errors).strip()
-    if "SDDS_LONGDOUBLE value out of range" in errors:
+    if any(error.startswith("SDDS_") and error.endswith(" value out of range") for error in errors):
         return OverflowError(f"{message}\n{details}")
     return ValueError(f"{message}\n{details}" if details else message)
 

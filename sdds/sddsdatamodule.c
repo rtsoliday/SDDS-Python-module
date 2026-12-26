@@ -2752,15 +2752,15 @@ overflow:
   return 0;
 }
 
-/* The toolkit scans fixed header values using scanf. Validate the whole
- * token and its range before scanf can truncate, wrap or saturate it. */
+/* Report malformed or out-of-range fixed numbers at definition time,
+ * even when no page data will be supplied. */
 static int check_fixed_number(int32_t type, const char *text)
 {
   if (SDDS_INTEGER_TYPE(type)) {
     SDDS_SCALAR scalar;
     PyObject *integer;
     int valid;
-    /* Python accepts digit separators, but the SDDS reader stops at '_'. */
+    /* Python accepts digit separators, but the SDDS integer grammar excludes them. */
     if (strchr(text, '_')) {
       PyErr_SetString(PyExc_ValueError, "Invalid fixed SDDS integer");
       return 0;
