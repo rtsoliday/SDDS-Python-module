@@ -3,6 +3,7 @@
 import gzip
 import lzma
 import math
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,14 @@ import sdds
 
 
 FORMATS = ((".sdds", bytes), (".sdds.gz", gzip.compress), (".sdds.xz", lzma.compress))
+
+
+def binary_value(kind, dtype, endian, value, column_major=False):
+    order = "<" if endian == "little" else ">"
+    header = (f"SDDS5\n&{kind} name=x,type={dtype} &end\n"
+              f"&data mode=binary,endian={endian},column_major_order={int(column_major)} &end\n")
+    return (header.encode() + struct.pack(order + "i", int(kind == "column"))
+            + (struct.pack(order + "i", 1) if kind == "array" else b"") + value)
 
 
 class TestRelayValues(unittest.TestCase):
@@ -52,3 +61,42 @@ class TestRelayValues(unittest.TestCase):
         self.assertTrue(all(math.isnan(values[key][0][2]) for key in ("x", "y")))
         self.assertEqual(math.copysign(1, values["x"][0][-1]), -1)
         self.assertEqual(values["y"][0][-1], 0)
+
+    def test_fixed_header_quotes_and_trailing_cr(self):
+        for mode in (sdds.SDDS_ASCII, sdds.SDDS_BINARY):
+            for text, force_enum in (("abc\r", False), ("abc\r", True), ('"abc" xyz', True),
+                                     ('"abc"', True), ('"abc xyz', True)):
+                with self.subTest(mode=mode, text=text, force_enum=force_enum):
+                    data = sdds.SDDS()
+                    data.mode = mode
+                    if force_enum:
+                        data.defineParameter("e", type=sdds.SDDS_ENUM, fixedValue=0, enum_values={0: "OK"})
+                    data.defineParameter("p", type=sdds.SDDS_STRING, fixedValue=text)
+                    data.save(self.path)
+                    for _ in range(2):
+                        loaded = sdds.read(self.path)
+                        self.assertEqual(loaded.definitions["p"].fixed_value, text)
+                        self.assertEqual(loaded.values["p"], [text])
+                        sdds.write(loaded, self.path)
+
+    def test_reject_nul_in_external_strings(self):
+        def examples():
+            for token in (br"abc\000def", br"abc\0", br"\400x"):
+                yield b'SDDS1\n&parameter name=x,type=string,fixed_value="' + token + b'" &end\n&data mode=ascii &end\n'
+                for kind in ("parameter", "array", "column"):
+                    header = f"SDDS1\n&{kind} name=x,type=string &end\n&data mode=ascii &end\n"
+                    yield header.encode() + (b"" if kind == "parameter" else b"1\n") + token + b"\n"
+            for endian, order in (("little", "<"), ("big", ">")):
+                for kind in ("parameter", "array", "column"):
+                    value = struct.pack(order + "i", 7) + b"abc\x00def"
+                    yield binary_value(kind, "string", endian, value)
+                    if kind == "column":
+                        yield binary_value(kind, "string", endian, value, True)
+
+        for wire in examples():
+            for path in self.fixtures(wire):
+                with self.subTest(wire=wire, path=path):
+                    original = path.read_bytes()
+                    with self.assertRaisesRegex(ValueError, "NUL"):
+                        sdds.read(path)
+                    self.assertEqual(path.read_bytes(), original)

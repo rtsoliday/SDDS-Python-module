@@ -3068,8 +3068,8 @@ static PyObject *python_value(int32_t type, const void *data, Py_ssize_t i)
   }
 }
 
-/* SDDS_GetFixedValueParameter copies a C string, losing everything after
- * a decoded NUL. Check the original escapes first. A single zero escape
+/* Diagnose embedded NULs before writing the header, including with older
+ * SDDS libraries that return only the prefix. A single zero escape
  * represents an empty fixed string. */
 static int fixed_string_has_nul(const char *text)
 {
