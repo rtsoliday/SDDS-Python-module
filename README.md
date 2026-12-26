@@ -99,9 +99,11 @@ enums retain the toolkit's usual minimum format version. The toolkit writes
 `.xz` and `.lzma` files in binary mode. Use ASCII for `SDDS_LONGDOUBLE` on
 Windows and Apple Silicon, where the native 80-bit binary format is unavailable.
 Python returns these values as ordinary double-precision floats. Reading a
-finite extended value that would become infinity or underflow to zero raises
-an OverflowError. The writer also rejects fixed long doubles outside that
-range and finite nonzero values that would round to zero in SDDS_FLOAT.
+finite nonzero value that would become infinity or zero during ASCII parsing
+or conversion to a Python float raises `OverflowError`. Explicit infinities,
+NaNs and representable subnormal values are supported. The writer also
+rejects fixed long doubles outside the Python float range and finite nonzero
+values that would round to zero in `SDDS_FLOAT`.
 
 `SDDS.save()` and `write()` write regular files to a temporary location in
 the destination directory and check that the closed file's header can be

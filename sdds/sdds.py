@@ -144,8 +144,13 @@ def _output_path(output):
 
 
 def _sdds_error(message):
-    details = "".join(sddsdata.GetErrorMessages()).strip()
+    errors = sddsdata.GetErrorMessages()
     sddsdata.ClearErrors()
+    # The toolkit reports scanner failures through its error stack. Match
+    # the exception raised by the extension on wider long double platforms.
+    details = "".join(errors).strip()
+    if "SDDS_LONGDOUBLE value out of range" in errors:
+        return OverflowError(f"{message}\n{details}")
     return ValueError(f"{message}\n{details}" if details else message)
 
 
@@ -1283,6 +1288,8 @@ def loadSparse(input_file, interval, offset) -> SDDS:
     # Load the file
     try:
         sdds_obj.loadSparse(input_file, interval, offset)
+    except OverflowError:
+        raise
     except Exception as e:
         raise ValueError(f"Failed to load the SDDS file: {e}") from e
 
@@ -1307,6 +1314,8 @@ def loadLastRows(input_file, lastrows) -> SDDS:
     # Load the file
     try:
         sdds_obj.loadLastRows(input_file, lastrows)
+    except OverflowError:
+        raise
     except Exception as e:
         raise ValueError(f"Failed to load the SDDS file: {e}") from e
 

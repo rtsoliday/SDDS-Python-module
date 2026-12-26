@@ -2,6 +2,7 @@
 
 import gzip
 import lzma
+import math
 import os
 import stat
 import struct
@@ -331,15 +332,27 @@ class TestHighLevel(unittest.TestCase):
             self.assertEqual(sdds.load(self.path).mode, sdds.SDDS_ASCII)
 
     def test_longdouble_python_float_range(self):
-        # Extended precision is available on x86 Linux and Intel Macs.
-        if sdds.sddsdata.GetTypeSize(sdds.SDDS_LONGDOUBLE) <= 8:
-            self.skipTest("No extended long double on this platform")
-        for literal in (b"1e400", b"-1e-400"):
-            with self.subTest(literal=literal):
-                self.path.write_bytes(b"SDDS4\n&column name=x, type=longdouble &end\n"
-                                      b"&data mode=ascii &end\n1\n" + literal + b"\n")
-                with self.assertRaisesRegex(OverflowError, "float range"):
-                    sdds.read(self.path)
+        # Loss can happen during native parsing or later when the extension
+        # converts a wider long double to a Python float.
+        for kind, prefix in (("parameter", ""), ("fixed", ""), ("array", "1\n"), ("column", "1\n")):
+            for literal in ("1e400", "-1e-400"):
+                if kind == "fixed":
+                    self.path.write_text(f"SDDS4\n&parameter name=x, type=longdouble, fixed_value={literal} &end\n"
+                                         "&data mode=ascii &end\n")
+                else:
+                    self.path.write_text(f"SDDS4\n&{kind} name=x, type=longdouble &end\n"
+                                         f"&data mode=ascii &end\n{prefix}{literal}\n")
+                for reader, args in ((sdds.read, ()), (sdds.loadSparse, (2, 0)), (sdds.loadLastRows, (1,))):
+                    with self.subTest(kind=kind, literal=literal, reader=reader.__name__):
+                        with self.assertRaisesRegex(OverflowError, "SDDS_LONGDOUBLE"):
+                            reader(self.path, *args)
+
+    def test_longdouble_subnormal_and_explicit_nonfinite_values(self):
+        self.path.write_bytes(b"SDDS4\n&column name=x, type=longdouble &end\n"
+                              b"&data mode=ascii &end\n5\n5e-324\n0\ninf\n-inf\nnan\n")
+        values = sdds.read(self.path).values["x"][0]
+        self.assertEqual(values[:4], [5e-324, 0, math.inf, -math.inf])
+        self.assertTrue(math.isnan(values[4]))
 
     def test_fixed_enum_page_values_must_match_header(self):
         data = sdds.SDDS()
