@@ -11,7 +11,7 @@ build:
   merge_build_host: true  # [win]
   skip: true  # [osx and x86_64 and py>=314]
   script:
-    - "{{ PYTHON }} prepare_runtime.py"  # [not win]
+    - "{{ PYTHON }} prepare_runtime.py <RUNTIME_BINARIES>"  # [not win]
     - "{{ PYTHON }} -m pip install . --no-deps --no-build-isolation -vv"
     - "patchelf --set-rpath '$ORIGIN/../../..' ${SP_DIR}/sdds/sddsdata.so"  # [linux]
 
@@ -21,16 +21,11 @@ requirements:
     - pip
     - setuptools
     - wheel
-    - gsl  # [not win]
-    - xz  # [not win]
-    - zlib  # [not win]
+<HOST_DEPS>
     - patchelf  # [linux]
   run:
     - python {{ python }}.*
-    - {{ pin_compatible('gsl', max_pin='x.x') }}  # [not win]
-    - xz  # [not win]
-    - zlib  # [not win]
-<LINUX_DEPS>
+<RUN_DEPS>
 
 test:
   imports:

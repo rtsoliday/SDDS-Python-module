@@ -6,7 +6,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from packaging_common import VERSION, linux_gsl_dependencies, python_minors, python_requires, render_template, stage_package
+from packaging_common import VERSION, python_minors, python_requires, render_template, stage_package
+from Anaconda.src.prepare_runtime import runtime_links
 
 
 def linux_requirements(binary):
@@ -21,23 +22,31 @@ def linux_requirements(binary):
                             ("libgomp.so.1", "libgomp")):
         if f"[{soname}]" in info:
             requirements.append(package)
-    return "\n".join(f"    - {requirement}" for requirement in requirements)
+    return requirements
+
+
+def native_requirements(binaries):
+    """Select Conda dependencies from the files that will actually ship."""
+    host = sorted({package for binary in binaries for _, package in runtime_links(binary)})
+    run = ["{{ pin_compatible('gsl', max_pin='x.x') }}" if name == "gsl" else name for name in host]
+    if sys.platform.startswith("linux"):
+        run.extend(linux_requirements(binaries[0]))
+    return host, run
 
 
 def main():
     src = Path(__file__).resolve().parent / "src"
     files = stage_package(src)
-    linux_deps = ""
-    if sys.platform.startswith("linux"):
-        binary = src / "sdds/sddsdata.so"
-        linux_gsl_dependencies(binary)
-        linux_deps = linux_requirements(binary)
+    binaries = [src / "sdds" / name for name in files if name.endswith((".so", ".dylib"))]
+    host, run = native_requirements(binaries)
     # Each Conda variant ships only its own CPython extension. setup.py
     # selects that file using the interpreter in the Conda host environment.
     files = [name for name in files if not name.endswith(".pyd")]
     replacements = {
         "VERSION": VERSION,
-        "LINUX_DEPS": linux_deps,
+        "RUNTIME_BINARIES": " ".join(binary.name for binary in binaries),
+        "HOST_DEPS": "\n".join(f"    - {name}" for name in host),
+        "RUN_DEPS": "\n".join(f"    - {name}" for name in run),
         "PYFILES": repr(files),
         "PYREQPYVER": python_requires(),
         "PYTHONS": "\n".join(f'  - "3.{minor}"' for minor in reversed(python_minors())),
