@@ -68,9 +68,10 @@ functions accept the mapping string as a final argument. The corresponding
 Unknown labels, unmapped codes and duplicate labels or codes are errors. Enum
 fields do not accept format strings or nonzero field lengths.
 
-A layout with no pages loads with `pageCount() == 0`. Use binary mode for
-multiple pages containing only fixed parameters, since ASCII cannot distinguish
-these pages. Fixed integer values must fit their declared type. For
+A binary layout with no pages loads with `pageCount() == 0`. In ASCII, a
+layout with only fixed parameters or no fields represents one page. Use
+binary mode to preserve other page counts for these layouts.
+Fixed integer values must fit their declared type. For
 `SDDS_CHARACTER`, use one character with a code point from 0 through 255.
 
 The writer chooses SDDS6 when the layout contains an enum. For older readers,

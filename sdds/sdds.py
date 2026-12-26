@@ -251,6 +251,7 @@ class SDDS:
         self.columnData = []
         self.mode = self.SDDS_ASCII
         self.loaded_pages = 0
+        self._page_count_hint = None
 
     def __del__(self):
         """
@@ -322,6 +323,7 @@ class SDDS:
                 for i, values in enumerate(self.columnData):
                     values.append(sddsdata.GetColumn(self.index, i) if rows else [])
                 self.loaded_pages += 1
+            self._page_count_hint = self.loaded_pages
 
     def _validate_pages(self, output):
         """Check page and row counts before opening the destination file."""
@@ -347,7 +349,13 @@ class SDDS:
         page_counts.update(map(len, self.arrayDimensions))
         if len(page_counts) > 1:
             raise ValueError("Unequal number of pages in SDDS data.")
-        pages = next(iter(page_counts), 1 if self.parameterName else 0)
+        # In a fieldless or fixed-only layout, the lists can be empty for
+        # both a newly defined dataset and a file read with zero pages.
+        pages = next(iter(page_counts), self._page_count_hint)
+        if pages is None:
+            pages = 1 if self.parameterName else 0
+        elif pages < 0:
+            raise ValueError("The page count cannot be negative.")
         # ASCII has no page delimiter when the header supplies every value.
         # The native writer always uses binary for .xz and .lzma destinations.
         if (pages > 1 and self.mode == self.SDDS_ASCII and not output.endswith((".xz", ".lzma"))
@@ -1783,6 +1791,11 @@ def read(input_file) -> SddsFile:
 def write(sdds_file: SddsFile, output_file):
     """Write the named fields and pages of an SddsFile, preserving enum dictionaries."""
     dataset = SDDS()
+    # read() includes an empty value list for every header-only field. A
+    # newly constructed fixed-only file may omit the values altogether.
+    pages = getattr(sdds_file, "pages", None)
+    if pages or sdds_file.values:
+        dataset._page_count_hint = pages
     if getattr(sdds_file, "binary", False):
         dataset.mode = SDDS_BINARY
     description = getattr(sdds_file, "description", None)

@@ -180,6 +180,38 @@ class TestHighLevel(unittest.TestCase):
         self.assertTrue(link.is_symlink())
         self.assertTrue(target.read_bytes().startswith(b"SDDS"))
 
+    def test_binary_page_count_without_page_data(self):
+        for layout, count in [
+            (b"SDDS1\n&parameter name=p, type=long, fixed_value=7 &end\n", 0),
+            (b'SDDS6\n&parameter name=p, type=enum, enum_values="7:ON", fixed_value=7 &end\n', 0),
+            (b"SDDS1\n", 2),
+        ]:
+            with self.subTest(layout=layout):
+                self.path.write_bytes(layout + b"&data mode=binary &end\n" + bytes(4 * count))
+                loaded = sdds.load(self.path)
+                self.assertEqual(loaded.pageCount(), count)
+                copy = self.path.with_name("copy.sdds")
+                loaded.save(copy)
+                self.assertEqual(sdds.load(copy).pageCount(), count)
+                structured = sdds.read(self.path)
+                sdds.write(structured, copy)
+                self.assertEqual(sdds.read(copy).pages, count)
+                self.assertEqual(sdds.read(copy).values, structured.values)
+        # A newly defined fixed parameter still supplies a page by default.
+        data = sdds.SDDS()
+        data.mode = sdds.SDDS_BINARY
+        data.defineParameter("p", type=sdds.SDDS_LONG, fixedValue=7)
+        data.save(self.path)
+        self.assertEqual(sdds.read(self.path).values, {"p": [7]})
+        structured = sdds.SddsFile()
+        structured.binary = True
+        structured.definitions["p"] = sdds.Parameter("p", "long", fixed_value="7")
+        sdds.write(structured, self.path)
+        self.assertEqual(sdds.read(self.path).values, {"p": [7]})
+        structured.pages = 3
+        sdds.write(structured, self.path)
+        self.assertEqual(sdds.read(self.path).values, {"p": [7, 7, 7]})
+
     def test_fixed_enum_page_values_must_match_header(self):
         data = sdds.SDDS()
         data.defineParameter("p", type=sdds.SDDS_ENUM, fixedValue=1, enum_values={0: "OFF", 1: "ON"})
