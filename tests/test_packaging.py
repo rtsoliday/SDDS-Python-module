@@ -119,6 +119,42 @@ class PackagingTests(unittest.TestCase):
 
     @patch("subprocess.run")
     @patch("subprocess.check_output")
+    def test_indirect_cblas_search_order(self, query, _run):
+        gsl = self.root / "libgsl.so.27"
+        gsl.write_bytes(b"native GSL")
+        cblas = self.root / "libgslcblas.so.0"
+        fallback = self.root / "packaging" / cblas.name
+        absolute = self.root / "other" / cblas.name
+        for path in (fallback, absolute):
+            path.parent.mkdir()
+        fallback.write_bytes(b"fallback")
+        absolute.write_bytes(b"absolute")
+
+        def patchelf(command, *, text):
+            _, option, binary = command
+            if option == "--print-needed":
+                return {"sddsdata.so": str(gsl), gsl.name: link, cblas.name: "libc.so.6"}[binary.name]
+            self.assertEqual(option, "--print-soname")
+            return sibling_soname if binary == cblas else binary.name
+
+        query.side_effect = patchelf
+        for case, link, sibling_soname, expected in (
+            ("missing", cblas.name, None, b"fallback"),
+            ("sibling", cblas.name, cblas.name, b"sibling"),
+            ("wrong-soname", cblas.name, "libgslcblas.so.1", b"fallback"),
+            ("absolute", str(absolute), cblas.name, b"absolute"),
+        ):
+            with self.subTest(case=case):
+                stage = self.stage / case
+                stage.mkdir(parents=True)
+                (stage / "sddsdata.so").touch()
+                if sibling_soname:
+                    cblas.write_bytes(b"sibling")
+                self.assertEqual(build.bundle_linux_gsl(stage, [fallback.parent]), [gsl.name, cblas.name])
+                self.assertEqual((stage / cblas.name).read_bytes(), expected)
+
+    @patch("subprocess.run")
+    @patch("subprocess.check_output")
     def test_gsl_requires_matching_soname(self, query, run):
         self.stage.mkdir()
         ext = self.stage / "sddsdata.so"

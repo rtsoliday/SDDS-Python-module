@@ -69,10 +69,10 @@ def linux_gsl_dependencies(binary):
 
 def bundle_linux_gsl(package, search_dirs):
     """Copy matching shared libraries, including GSL's indirect CBLAS dependency."""
-    binaries = [package / "sddsdata.so"]
+    binaries = [(package / "sddsdata.so", None)]
     files = []
     while binaries:
-        binary = binaries.pop()
+        binary, source_dir = binaries.pop()
         dependencies = linux_gsl_dependencies(binary)
         if dependencies:
             subprocess.run(["patchelf", "--set-rpath", "$ORIGIN", binary], check=True)
@@ -83,16 +83,20 @@ def bundle_linux_gsl(package, search_dirs):
             # Prefer the native linker's exact input, even when an unrelated
             # packaging interpreter provides a library with the same SONAME.
             candidates = [directory / name for directory in search_dirs]
+            # An indirect CBLAS dependency may name only its SONAME. Look
+            # beside the original GSL library before the general search.
+            if source_dir is not None:
+                candidates.insert(0, source_dir / name)
             if dependency.is_absolute():
                 candidates.insert(0, dependency)
-            for candidate in candidates:
+            for candidate in dict.fromkeys(candidates):
                 if not candidate.is_file():
                     continue
                 soname = subprocess.check_output(["patchelf", "--print-soname", candidate], text=True)
                 if soname.strip() == name:
                     shutil.copy(candidate, package / name)
                     files.append(name)
-                    binaries.append(package / name)
+                    binaries.append((package / name, candidate.parent))
                     break
             else:
                 raise FileNotFoundError(f"Missing {name}. Install that version or rebuild with the available GSL.")
