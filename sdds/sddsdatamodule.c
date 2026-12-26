@@ -28,6 +28,18 @@
 #define DATASET_COUNT 1001
 static SDDS_DATASET dataset_f[DATASET_COUNT];
 
+/* PyArg_ParseTuple's "s" returns UTF-8. Scope the Windows DLL's filename
+ * setting to one native call, restoring it before any Python error handling. */
+#ifdef _WIN32
+#define INITIALIZE_FILE(result, call) do {             \
+  int32_t previous = SDDS_SetUTF8Filenames(1);         \
+  (result) = (call);                                   \
+  SDDS_SetUTF8Filenames(previous);                      \
+} while (0)
+#else
+#define INITIALIZE_FILE(result, call) ((result) = (call))
+#endif
+
 /* Use this PyArg_ParseTuple converter before all accesses to the dataset table,
  * including both source and destination for the copy operations. */
 static int parse_dataset_index(PyObject *value, void *result)
@@ -201,11 +213,13 @@ static PyObject *failed_initialization(SDDS_DATASET *dataset)
 static PyObject* sddsdata_InitializeInput( PyObject* self, PyObject* args ) 
 {
   long fileIndex;
+  int32_t result;
   char *filename;
   if (!PyArg_ParseTuple(args, "O&s", parse_unused_dataset_index, &fileIndex, &filename)) {
     return NULL;
   }
-  if (!SDDS_InitializeInput(&dataset_f[fileIndex], filename))
+  INITIALIZE_FILE(result, SDDS_InitializeInput(&dataset_f[fileIndex], filename));
+  if (!result)
     return failed_initialization(&dataset_f[fileIndex]);
   return PyLong_FromLong(1);
 }
@@ -225,11 +239,13 @@ static PyObject* sddsdata_InitializeInput( PyObject* self, PyObject* args )
 static PyObject* sddsdata_InitializeAppend( PyObject* self, PyObject* args )
 {
   long fileIndex;
+  int32_t result;
   char *filename;
   if (!PyArg_ParseTuple(args, "O&s", parse_unused_dataset_index, &fileIndex, &filename)) {
     return 0;
   }
-  if (!SDDS_InitializeAppend(&dataset_f[fileIndex], filename))
+  INITIALIZE_FILE(result, SDDS_InitializeAppend(&dataset_f[fileIndex], filename));
+  if (!result)
     return failed_initialization(&dataset_f[fileIndex]);
   return PyLong_FromLong(1);
 }
@@ -257,7 +273,7 @@ static PyObject* sddsdata_InitializeAppendToPage( PyObject* self, PyObject* args
   if (!PyArg_ParseTuple(args, "O&sL", parse_unused_dataset_index, &fileIndex, &filename, &updateInterval)) {
     return 0;
   }
-  result = SDDS_InitializeAppendToPage(&dataset_f[fileIndex], filename, updateInterval, &rowsPresent);
+  INITIALIZE_FILE(result, SDDS_InitializeAppendToPage(&dataset_f[fileIndex], filename, updateInterval, &rowsPresent));
   if (result != 1)
     return failed_initialization(&dataset_f[fileIndex]);
   return PyLong_FromLongLong((long long)rowsPresent);
@@ -282,6 +298,7 @@ static PyObject* sddsdata_InitializeAppendToPage( PyObject* self, PyObject* args
 static PyObject* sddsdata_InitializeOutput( PyObject* self, PyObject* args )
 {
   long fileIndex;
+  int32_t result;
   int data_mode, lines_per_row;
   char *description;
   char *contents;
@@ -297,9 +314,9 @@ static PyObject* sddsdata_InitializeOutput( PyObject* self, PyObject* args )
   }
   /* Save even an empty layout: if the first definition fails, Terminate
    * must still have a filename so that it closes the output stream. */
-  if (!SDDS_InitializeOutput(&dataset_f[fileIndex], data_mode, lines_per_row,
-                             *description ? description : NULL, *contents ? contents : NULL, filename) ||
-      !SDDS_SaveLayout(&dataset_f[fileIndex]))
+  INITIALIZE_FILE(result, SDDS_InitializeOutput(&dataset_f[fileIndex], data_mode, lines_per_row,
+                                                *description ? description : NULL, *contents ? contents : NULL, filename));
+  if (!result || !SDDS_SaveLayout(&dataset_f[fileIndex]))
     return failed_initialization(&dataset_f[fileIndex]);
   return PyLong_FromLong(1);
 }
@@ -910,6 +927,7 @@ static PyObject* sddsdata_InitializeCopy( PyObject* self, PyObject* args )
 {
   long fileIndexTarget;
   long fileIndexSource;
+  int32_t result;
   char *filename;
   char *filemode;
   if (!PyArg_ParseTuple(args, "O&O&ss", parse_unused_dataset_index, &fileIndexTarget, parse_dataset_index, &fileIndexSource, &filename, &filemode)) {
@@ -918,7 +936,8 @@ static PyObject* sddsdata_InitializeCopy( PyObject* self, PyObject* args )
   if (filename)
     if (strlen(filename) == 0) 
       filename = NULL;
-  if (!SDDS_InitializeCopy(&dataset_f[fileIndexTarget], &dataset_f[fileIndexSource], filename, filemode))
+  INITIALIZE_FILE(result, SDDS_InitializeCopy(&dataset_f[fileIndexTarget], &dataset_f[fileIndexSource], filename, filemode));
+  if (!result)
     return failed_initialization(&dataset_f[fileIndexTarget]);
   return PyLong_FromLong(1);
 }
@@ -1289,12 +1308,13 @@ static PyObject* sddsdata_UpdatePage( PyObject* self, PyObject* args )
 static PyObject* sddsdata_InitHeaderlessInput( PyObject* self, PyObject* args )
 {
   long fileIndex;
+  int32_t result;
   char *filename;
   if (!PyArg_ParseTuple(args, "O&s", parse_unused_dataset_index, &fileIndex, &filename)) {
     return 0;
   }
-  if (!SDDS_InitializeHeaderlessInput(&dataset_f[fileIndex], filename) ||
-      !SDDS_SaveLayout(&dataset_f[fileIndex]))
+  INITIALIZE_FILE(result, SDDS_InitializeHeaderlessInput(&dataset_f[fileIndex], filename));
+  if (!result || !SDDS_SaveLayout(&dataset_f[fileIndex]))
     return failed_initialization(&dataset_f[fileIndex]);
   return PyLong_FromLong(1);
 }
