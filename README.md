@@ -115,8 +115,11 @@ updates its target. Hard links to the old file retain the old contents.
 Pipes and devices are written directly.
 
 `loadSparse(path, interval, offset)` samples rows in **each** page starting at
-the zero-based offset. `loadLastRows(path, count)` reads the last rows of each
-page. Use `load` when different field kinds share a name, since `read` uses
+the zero-based offset. `loadLastRows(path, count)` returns up to `count`
+complete rows from the end of each page. This also works for uncounted ASCII
+pages and for fixed-row pages that end cleanly before their declared count.
+An XZ decoder error raises `ValueError` even when fixed-row recovery is enabled.
+Use `load` when different field kinds share a name, since `read` uses
 a single dictionary keyed by name.
 
 ### Creating an SDDS File

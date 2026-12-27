@@ -136,6 +136,76 @@ class TestRelayValues(unittest.TestCase):
                                     self.assertEqual(sdds.read(path).values["x"],
                                                      [value if kind == "parameter" else [value]])
 
+    def test_fixed_row_xz_decoder_errors(self):
+        path = self.path.with_suffix(".sdds.xz")
+        header = (b"SDDS5\n&column name=x,type=long &end\n"
+                  b"&data mode=binary,endian=little,fixed_row_count=1 &end\n")
+        # The row count and first 65,535 values fill the 256 KiB read buffer.
+        # Only a clean stream ending between rows permits short-page recovery.
+        rows = 65536
+        page = long_page(rows)[:-4] + struct.pack("<i", 99)
+        whole = lzma.compress(header + page)
+        path.write_bytes(whole)
+        self.assertEqual(sdds.read(path).values["x"], [[3] * (rows - 1) + [99]])
+        path.write_bytes(lzma.compress(header + page[:-4]))
+        self.assertEqual(sdds.read(path).values["x"], [[3] * (rows - 1)])
+
+        bad_crc = bytearray(whole)
+        bad_crc[-12] ^= 1
+        for damage, wire in (("truncated", whole[:-1]), ("footer CRC", bad_crc)):
+            path.write_bytes(wire)
+            for reader, args in ((sdds.read, ()), (sdds.loadLastRows, (1,)),
+                                 (sdds.loadSparse, (2, 0)), (sdds.loadSparse, (1, rows))):
+                with self.subTest(damage=damage, reader=reader.__name__, args=args):
+                    with self.assertRaisesRegex(ValueError, "LZMA decoding failed"):
+                        reader(path, *args)
+
+    def test_last_rows_use_recovered_count(self):
+        def page(mode, rows, count):
+            if mode == "ascii":
+                return (f"{count}\n" + "".join(f"{x} {s}\n" for x, s in rows)).encode()
+            data = struct.pack("<i", count)
+            for x, label in rows:
+                encoded = label.encode()
+                data += struct.pack("<ii", x, len(encoded)) + encoded
+            return data
+
+        columns = b"&column name=x,type=long &end\n&column name=s,type=string &end\n"
+        pages = ([(1, "a"), (2, "b")], [(11, "first"), (22, "middle"), (33, "last")])
+        for mode in ("ascii", "binary"):
+            header = b"SDDS5\n" + columns + f"&data mode={mode},endian=little,fixed_row_count=1 &end\n".encode()
+            legacy = b"SDDS1\n!# fixed-rowcount\n!# little-endian\n" + columns + f"&data mode={mode} &end\n".encode()
+            # A complete first page precedes the final page with a placeholder count.
+            for layout, count in ((header, 3), (header, 4), (header, 500), (legacy, 4)):
+                wire = layout + page(mode, pages[0], 2) + page(mode, pages[1], count)
+                for path in self.fixtures(wire):
+                    for n in (1, 2, 5):
+                        with self.subTest(mode=mode, version=layout[:5], count=count, path=path, n=n):
+                            tail = sdds.loadLastRows(path, n)
+                            for i, name in enumerate(("x", "s")):
+                                expected = [[row[i] for row in rows[-n:]] for rows in pages]
+                                self.assertEqual(tail.getColumnValueLists(name), expected)
+
+    def test_incomplete_row_does_not_replace_a_complete_tail_row(self):
+        # Read enough rows to compact the tail several times. The last row
+        # has a string but no number, so neither field should be retained.
+        columns = b"&column name=s,type=string &end\n&column name=x,type=long &end\n"
+        for mode in ("ascii", "binary"):
+            header = b"SDDS5\n" + columns + f"&data mode={mode},endian=big,fixed_row_count=1 &end\n".encode()
+            if mode == "ascii":
+                page = b"100\n" + b"".join(f"r{i} {i}\n".encode() for i in range(13)) + b"partial"
+            else:
+                page = struct.pack(">i", 100)
+                for i in range(13):
+                    label = f"r{i}".encode()
+                    page += struct.pack(">i", len(label)) + label + struct.pack(">i", i)
+                page += struct.pack(">i", 7) + b"partial"
+            for path in self.fixtures(header + page):
+                with self.subTest(mode=mode, path=path):
+                    tail = sdds.loadLastRows(path, 2)
+                    self.assertEqual(tail.getColumnValueList("s"), ["r11", "r12"])
+                    self.assertEqual(tail.getColumnValueList("x"), [11, 12])
+
     def test_binary_gzip_trailer_and_crc(self):
         path = self.path.with_suffix(".sdds.gz")
         for rows in (1, 65534, 65535, 65536, 131071):
