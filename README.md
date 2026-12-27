@@ -19,7 +19,7 @@ in separate environments.
 
 ## Requirements
 
-- Use standard CPython with the GIL enabled. The Windows x64 package supports 3.8 through 3.14. Linux and macOS packages are built separately for each CPython minor version starting at 3.8.
+- Use standard CPython with the GIL enabled. The Windows x64 package supports 3.8 through 3.15. Linux and macOS packages are built separately for each CPython minor version starting at 3.8.
 - Version 6.0.0 requires the SDDS 6 native library. Rebuild the extension and library together when upgrading from 5.x. The Windows package includes the SDDS DLLs and the OpenMP runtime.
 
 ## Installation
@@ -422,7 +422,7 @@ Place the [SDDS toolkit](https://github.com/rtsoliday/SDDS) alongside this check
 Rebuild the toolkit and extension together to include the ASCII quoted-string
 and long-double range fixes.
 On Windows, also provide the sibling GSL checkout, MSVC x64 tools, Cygwin, GNU Make
-and the CPython installations under `C:\Python38` through `C:\Python314`.
+and the CPython installations under `C:\Python38` through `C:\Python315`.
 Run `make sdds` to build the native libraries and extensions. On Linux and
 macOS, select the interpreter explicitly, for example with
 `make PYTHON=/path/to/python3.12 sdds`. Repeat for each desired Python version.
@@ -441,14 +441,16 @@ environment with `build` and `wheel`. For `--no-isolation`, also install
   toolkit and extension on a compatible system.
 - macOS requires the Xcode command-line tools and `delocate>=0.13` in the
   packaging environment to bundle libraries and check the architecture.
-- Windows builds seven wheels, one for each standard CPython ABI from 3.8
-  through 3.14. Build from a Visual Studio x64 developer prompt so the OpenMP
+- Windows builds eight wheels, one for each standard CPython ABI from 3.8
+  through 3.15. Build from a Visual Studio x64 developer prompt so the OpenMP
   runtime is available. Each wheel contains its matching extension and DLLs.
 
 ### Conda packages
 
 Use `python Anaconda/build.py` to stage the recipe. The recipe includes GSL,
 xz and zlib when the packaged binaries link to those external libraries.
+On Windows, use conda-build 26.9 or newer for CPython 3.15 so the build tool
+uses the site-packages location recorded by the Python package.
 On macOS, the highest deployment target among the extension and bundled
 libraries sets the minimum macOS version. On Linux, provide `readelf`
 (binutils) and `patchelf` on PATH. For shared GSL, build against the version

@@ -9,7 +9,7 @@ import sysconfig
 
 ROOT = Path(__file__).resolve().parent
 VERSION = "6.0.0"
-WINDOWS_MINORS = range(8, 15)
+WINDOWS_MINORS = range(8, 16)
 WINDOWS_DLLS = ("SDDS1.dll", "rpnlib.dll", "mdbmth.dll", "mdblib.dll", "lzma.dll")
 
 

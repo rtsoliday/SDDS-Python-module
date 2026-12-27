@@ -71,6 +71,8 @@ sdds: $(SDDS_REPO)/SDDSlib
 	$(MAKE) PY=13 -C $@
 	$(MAKE) -C $@ clean
 	$(MAKE) PY=14 -C $@
+	$(MAKE) -C $@ clean
+	$(MAKE) PY=15 -C $@
 else
 sdds: $(SDDS_REPO)/SDDSlib
 	$(MAKE) -C $@

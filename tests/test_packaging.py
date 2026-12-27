@@ -36,20 +36,20 @@ class PackagingTests(unittest.TestCase):
             (toolkit / name).touch()
         (redist / "vcomp140.dll").write_bytes(b"runtime")
         # Leave a gap and include an unrelated build from another interpreter.
-        for minor in range(8, 16):
-            if minor != 10:
+        for minor in range(8, 17):
+            if minor != 15:
                 (binaries / f"sddsdata{minor}.dll").touch()
-        with self.assertRaisesRegex(FileNotFoundError, "sddsdata10.dll"):
+        with self.assertRaisesRegex(FileNotFoundError, "sddsdata15.dll"):
             build.stage_package(self.stage)
-        (binaries / "sddsdata10.dll").write_bytes(b"3.10")
+        (binaries / "sddsdata15.dll").write_bytes(b"3.15")
         with patch.dict("os.environ", VCToolsRedistDir=str(self.root / "redist")):
             files = build.stage_package(self.stage)
-        self.assertEqual(build.python_requires(), ">=3.8,<3.15")
+        self.assertEqual(build.python_requires(), ">=3.8,<3.16")
         self.assertCountEqual([f for f in files if f.endswith(".pyd")],
-                              [f"sddsdata{minor}.pyd" for minor in range(8, 15)])
+                              [f"sddsdata{minor}.pyd" for minor in range(8, 16)])
         self.assertIn("vcomp140.dll", files)
         self.assertEqual((self.stage / "sdds/vcomp140.dll").read_bytes(), b"runtime")
-        self.assertEqual((self.stage / "sdds/sddsdata10.pyd").read_bytes(), b"3.10")
+        self.assertEqual((self.stage / "sdds/sddsdata15.pyd").read_bytes(), b"3.15")
 
     @patch("PyPI.build.sys", platform="win32")
     @patch("subprocess.run")
