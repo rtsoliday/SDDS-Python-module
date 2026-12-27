@@ -487,7 +487,7 @@ use another toolkit checkout.
 
 ## Documentation
 
-For detailed documentation, examples, and API references, visit the [SDDS Python Module Documentation](https://ops.aps.anl.gov/manuals/SDDSlib/html/files.html).
+See [Usage](#usage) for Python examples and API details. The [SDDS Toolkit C library reference](https://ops.aps.anl.gov/manuals/SDDSlib/html/files.html) documents the native library.
 
 ## License
 

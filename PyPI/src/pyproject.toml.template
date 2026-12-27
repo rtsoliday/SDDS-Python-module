@@ -30,3 +30,4 @@ sdds = <PYFILES>
 
 [project.urls]
 Homepage = "https://www.aps.anl.gov/Accelerator-Operations-Physics/Software"
+Documentation = "https://github.com/rtsoliday/SDDS-Python-module#readme"

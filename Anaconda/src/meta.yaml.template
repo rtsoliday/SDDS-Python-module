@@ -47,7 +47,7 @@ about:
   summary: Official Python interface for the SDDS (Self Describing Data Sets) format.
   description: |
     The `sdds` Python module provides a high-level interface for creating, manipulating, and reading Self Describing Data Sets (SDDS) files, designed for scientific data storage and transfer.
-  doc_url: https://chatgpt.com/g/g-673a4a97ab448191bf044a4bc1709679-sdds-python-language-assistant
+  doc_url: https://github.com/rtsoliday/SDDS-Python-module#readme
   doc_source_url: https://ops.aps.anl.gov/manuals/SDDSlib/html/files.html
 
 extra:
