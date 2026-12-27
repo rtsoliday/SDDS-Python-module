@@ -1,9 +1,11 @@
-"""Check installed wheel metadata for the PyPI and Conda builds."""
+"""Check the installed extension and metadata for the PyPI and Conda builds."""
 import base64
 from email.parser import Parser
 import hashlib
 from importlib import metadata
 from pathlib import Path
+from platform import machine
+import subprocess
 import sys
 import unittest
 
@@ -12,6 +14,15 @@ from sdds import sddsdata
 
 
 class WheelTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "Mach-O extension")
+    def test_macos_two_level_namespace(self):
+        # Check the binary even when Python's zlib masks the pipe regression.
+        header = subprocess.check_output(
+            ["otool", "-arch", machine(), "-hv", sddsdata.__file__], text=True)
+        flags = header.splitlines()[-1].split()
+        self.assertIn("TWOLEVEL", flags)
+        self.assertNotIn("FORCE_FLAT", flags)
+
     def check_conda_metadata(self, dist):
         self.assertIsNone(dist.read_text("direct_url.json"))
         self.assertTrue(dist.files)

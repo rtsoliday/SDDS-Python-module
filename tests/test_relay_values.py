@@ -5,6 +5,7 @@ import lzma
 import math
 import os
 import struct
+import sys
 import tempfile
 import unittest
 import zlib
@@ -19,6 +20,15 @@ LONG_HEADER = b"SDDS1\n!# little-endian\n&column name=x,type=long &end\n&data mo
 
 def long_page(rows):
     return struct.pack("<i", rows) + struct.pack("<i", 3) * rows
+
+
+def gzip_pages(counts):
+    """Cut a gzip member between complete pages, before its final page and trailer."""
+    compressor = zlib.compressobj(wbits=31)
+    payload = LONG_HEADER + b"".join(map(long_page, counts))
+    prefix = compressor.compress(payload) + compressor.flush(zlib.Z_SYNC_FLUSH)
+    whole = prefix + compressor.compress(struct.pack("<iii", 2, 4, 5)) + compressor.flush()
+    return prefix, whole
 
 
 def binary_value(kind, dtype, endian, value, column_major=False):
@@ -220,14 +230,40 @@ class TestRelayValues(unittest.TestCase):
             with self.subTest(rows=rows, crc=True), self.assertRaises(ValueError):
                 sdds.read(path)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS extension linking")
+    def test_binary_gzip_truncated_pipe(self):
+        # A regular file can be checked by seeking. A pipe must expose a
+        # missing gzip trailer even when the last available page is complete.
+        path = self.path.with_suffix(".sdds.gz")
+        prefix, whole = gzip_pages((1,))
+
+        def read_pipe(wire, reader, args):
+            # Preload this tiny stream and close the writer before entering C.
+            # The symlink gives the nonseekable descriptor SDDS's gzip suffix.
+            read_fd, write_fd = os.pipe()
+            with os.fdopen(read_fd, "rb") as pipe:
+                with os.fdopen(write_fd, "wb") as writer:
+                    writer.write(wire)
+                path.symlink_to(f"/dev/fd/{pipe.fileno()}")
+                try:
+                    return reader(path, *args)
+                finally:
+                    path.unlink()
+
+        for reader, args in ((sdds.read, ()), (sdds.load, ()), (sdds.loadSparse, (1, 0)),
+                             (sdds.loadLastRows, (1,))):
+            with self.subTest(reader=reader.__name__):
+                data = read_pipe(whole, reader, args)
+                values = data.values["x"] if reader is sdds.read else data.columnData[0]
+                self.assertEqual(values, [[3], [5] if reader is sdds.loadLastRows else [4, 5]])
+                with self.assertRaisesRegex(ValueError, "gzip"):
+                    read_pipe(prefix, reader, args)
+
     def test_binary_gzip_missing_page_at_buffer_boundary(self):
         path = self.path.with_suffix(".sdds.gz")
         for counts in ((1,), (65535,), (131071,), (32766, 32767), (32767, 32767), (32767, 32768)):
             # Include every four-byte row count when aligning to the 256 KiB buffer.
-            compressor = zlib.compressobj(wbits=31)
-            payload = LONG_HEADER + b"".join(map(long_page, counts))
-            prefix = compressor.compress(payload) + compressor.flush(zlib.Z_SYNC_FLUSH)
-            whole = prefix + compressor.compress(struct.pack("<iii", 2, 4, 5)) + compressor.flush()
+            prefix, whole = gzip_pages(counts)
             path.write_bytes(whole)
             self.assertEqual(sdds.read(path).values["x"], [[3] * n for n in counts] + [[4, 5]])
             path.write_bytes(prefix)

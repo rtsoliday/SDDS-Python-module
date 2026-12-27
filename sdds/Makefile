@@ -31,7 +31,9 @@ ifeq ($(OS), Linux)
 endif
 
 ifeq ($(OS), Darwin)
-  LDFLAGS := -undefined dynamic_lookup -L$(SDDS_REPO)/lib/$(OS)-$(ARCH) $(LDFLAGS)
+  # Override the shared rule's -flat_namespace so Python's zlib cannot
+  # replace SDDS's bundled zlib. Keep dynamic lookup for the Python API.
+  LDFLAGS := -undefined dynamic_lookup -L$(SDDS_REPO)/lib/$(OS)-$(ARCH) $(LDFLAGS) -Wl,-twolevel_namespace
   LIBRARY_SYS_LIBS := $(LZMA_LIB) $(GSL_LIB) $(GSLCBLAS_LIB) $(Z_LIB) $(PROD_SYS_LIBS)
   LIBRARY_LIBS_SDDS = -lSDDS1 -lrpnlib -lmdbmth -lmdblib
 endif
