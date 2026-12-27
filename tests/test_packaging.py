@@ -75,13 +75,20 @@ class PackagingTests(unittest.TestCase):
                 expected = f"sddsdata{minor}.pyd"
                 self.assertEqual([p.name for p in (stage / "sdds").glob("*.pyd")], [expected])
                 project = (stage / "pyproject.toml").read_text(encoding="utf-8")
-                self.assertIn(f'requires-python = ">=3.{minor},<3.{minor + 1}"', project)
+                self.assertIn('requires-python = ">=3.8,<3.16"', project)
+                self.assertIn(f'version = "{build.PYPI_VERSION}"', project)
                 self.assertEqual([name for name in extensions if name in project], [expected])
                 self.assertIn("vcomp140.dll", project)
                 cp = f"cp3{minor}"
                 run.assert_called_with([sys.executable, "-m", "wheel", "tags", "--remove",
                                         "--python-tag", cp, "--abi-tag", cp, "--platform-tag",
                                         "win_amd64", wheel], check=True)
+
+    def test_pypi_rejects_wheels_outside_release_range(self):
+        for minor in (7, 16):
+            with self.subTest(minor=minor), self.assertRaisesRegex(ValueError, "PyPI range"):
+                build_wheel(sys.executable, ROOT / "PyPI/src", self.stage, [],
+                            minor, "linux_x86_64", no_isolation=True)
 
     def test_unix_requires_the_build_interpreter_abi(self):
         for system, arch in (("Linux", "x86_64"), ("Darwin", "x86_64"), ("Darwin", "arm64")):

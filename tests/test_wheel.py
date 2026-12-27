@@ -9,7 +9,7 @@ import subprocess
 import sys
 import unittest
 
-from packaging_common import VERSION
+from packaging_common import PYPI_VERSION, VERSION
 from sdds import sddsdata
 
 
@@ -49,18 +49,21 @@ class WheelTests(unittest.TestCase):
                 break
         else:
             self.skipTest("Running directly from a staged package")
-        self.assertEqual(dist.version, VERSION)
         if name == "sdds":
+            self.assertEqual(dist.version, VERSION)
             self.check_conda_metadata(dist)
+        else:
+            self.assertEqual(dist.version, PYPI_VERSION)
+            self.assertEqual(set(dist.metadata["Requires-Python"].split(",")),
+                             {">=3.8", "<3.16"})
         wheel = Parser().parsestr(dist.read_text("WHEEL"))
         self.assertEqual(wheel["Root-Is-Purelib"], "false")
         cp = f"cp3{sys.version_info.minor}"
         tags = set(wheel.get_all("Tag"))
+        self.assertTrue(tags)
         if name == "soliday_sdds" and sys.platform == "win32":
             minor = sys.version_info.minor
             self.assertEqual(tags, {f"{cp}-{cp}-win_amd64"})
-            self.assertEqual(set(dist.metadata["Requires-Python"].split(",")),
-                             {f">=3.{minor}", f"<3.{minor + 1}"})
             self.assertEqual([p.as_posix() for p in dist.files if p.suffix == ".pyd"],
                              [f"sdds/sddsdata{minor}.pyd"])
         else:

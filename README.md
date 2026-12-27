@@ -19,21 +19,35 @@ in separate environments.
 
 ## Requirements
 
-- Use standard CPython with the GIL enabled. The Windows x64 package supports 3.8 through 3.15. Linux and macOS packages are built separately for each CPython minor version starting at 3.8.
-- Version 6.0.0 requires the SDDS 6 native library. Rebuild the extension and library together when upgrading from 5.x. The Windows package includes the SDDS DLLs and the OpenMP runtime.
+Use standard CPython 3.8–3.15 with the GIL enabled on Linux x86-64
+(glibc 2.28 or later, including Rocky Linux 8 and RHEL 8), Windows x64,
+or Apple silicon with macOS 26.0 or later. The packages include the SDDS
+native library. Python-only users can skip the separate SDDS Toolkit,
+Qt and MacPorts installation. For source builds, rebuild the extension
+and SDDS 6 library together when upgrading from 5.x.
 
 ## Installation
 
-Choose one installation method. For PyPI, run
+Choose one method in a clean environment. The PyPI post-release fixes
+Python version selection for 6.0.0. The module code is unchanged.
+
+### PyPI on all supported platforms
 
 ```bash
-python -m pip install soliday.sdds
+python -m pip install --upgrade soliday.sdds==6.0.0.post1
 ```
 
-For Conda, run
+### Conda on Windows and macOS
 
 ```bash
-conda install soliday::sdds
+conda install soliday::sdds=6.0.0
+```
+
+### Conda on Linux
+
+```bash
+conda install --override-channels --no-channel-priority \
+  -c soliday -c https://repo.anaconda.com/pkgs/main -c conda-forge sdds=6.0.0
 ```
 
 ## Usage

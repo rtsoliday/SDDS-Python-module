@@ -9,7 +9,12 @@ import sysconfig
 
 ROOT = Path(__file__).resolve().parent
 VERSION = "6.0.0"
-WINDOWS_MINORS = range(8, 16)
+# PyPI stores the first upload's metadata for the entire release.
+# Keep the post-release specific to PyPI. Conda uses VERSION.
+PYPI_VERSION = "6.0.0.post1"
+PYPI_MINORS = range(8, 16)
+PYPI_REQUIRES_PYTHON = f">=3.{PYPI_MINORS.start},<3.{PYPI_MINORS.stop}"
+WINDOWS_MINORS = PYPI_MINORS
 WINDOWS_DLLS = ("SDDS1.dll", "rpnlib.dll", "mdbmth.dll", "mdblib.dll", "lzma.dll")
 
 

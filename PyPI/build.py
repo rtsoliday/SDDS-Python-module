@@ -11,7 +11,10 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from packaging_common import VERSION, bundle_linux_gsl, python_minors, render_template, stage_package
+from packaging_common import (
+    PYPI_MINORS, PYPI_REQUIRES_PYTHON, PYPI_VERSION, bundle_linux_gsl,
+    python_minors, render_template, stage_package,
+)
 
 
 def build_python():
@@ -63,6 +66,8 @@ def repair_wheel(python, wheel):
 
 
 def build_wheel(python, src, stage, files, minor, tag, no_isolation):
+    if minor not in PYPI_MINORS:
+        raise ValueError(f"CPython 3.{minor} is outside the PyPI range {PYPI_REQUIRES_PYTHON}")
     cp = f"cp3{minor}"
     if sys.platform == "win32":
         # Each .pyd links to its own CPython DLL. Keep setuptools' build
@@ -72,8 +77,8 @@ def build_wheel(python, src, stage, files, minor, tag, no_isolation):
         files = [name for name in files if name not in unused]
 
     render_template(src / "pyproject.toml.template", stage / "pyproject.toml", {
-        "PYVERSION": VERSION,
-        "PYREQPYVER": f">=3.{minor},<3.{minor + 1}",
+        "PYVERSION": PYPI_VERSION,
+        "PYREQPYVER": PYPI_REQUIRES_PYTHON,
         "PYFILES": json.dumps(files),
     })
     cmd = [python, "-m", "build", "--wheel"]
