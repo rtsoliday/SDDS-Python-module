@@ -77,22 +77,6 @@ functions accept the mapping string as a final argument. The corresponding
 Unknown labels, unmapped codes and duplicate labels or codes are errors. Enum
 fields do not accept format strings or nonzero field lengths.
 
-A binary layout with no pages loads with `pageCount() == 0`. In ASCII, a
-layout with only fixed parameters or no fields represents one page. Use
-binary mode to preserve other page counts for these layouts.
-A page value supplied for a fixed parameter must agree with the header.
-Use `r"\000"` for a fixed empty string. An empty definition string
-means the parameter is supplied on each page. Fixed strings use SDDS escapes.
-Use `r"\012"` for a newline, `r"\042"` for a double quote and `r"\\"` for a
-literal backslash in a fixed string. Fixed strings must decode to valid UTF-8.
-An escaped NUL is allowed only as the entire value of an empty fixed string.
-Without enums the high-level writer rejects literal newlines and unescaped
-double quotes in header metadata before opening the destination. Legacy
-readers would replace the newlines with spaces and retain the backslashes
-added before quotes. Ordinary page strings do not have this restriction.
-Fixed integer values must fit their declared type. For
-`SDDS_CHARACTER`, use one character with a code point from 0 through 255.
-
 The writer chooses SDDS6 when the layout contains an enum. For older readers,
 convert enums explicitly with `sddscast` or use primitive fields. Files without
 enums retain the toolkit's usual minimum format version. The toolkit writes
